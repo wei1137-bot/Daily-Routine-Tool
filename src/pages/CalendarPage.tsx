@@ -32,7 +32,7 @@ export function CalendarPage({ courses, events, plans, timezone, onOpenEvent, on
     </button></div>
     <section className="calendar-shell"><div className="calendar-toolbar"><h2>{month.setLocale(locale).toFormat(language === 'zh' ? 'yyyy年 LLLL' : 'LLLL yyyy')}</h2><div><button className="button secondary small" onClick={() => setMonth(DateTime.now().setZone(timezone).startOf('month'))}>{t('thisMonth')}</button><button className="icon-button bordered" onClick={() => setMonth((m) => m.minus({ months: 1 }))}><ChevronLeft size={18}/></button><button className="icon-button bordered" onClick={() => setMonth((m) => m.plus({ months: 1 }))}><ChevronRight size={18}/></button></div></div>
       <div className="calendar-weekdays">{(language === 'zh' ? ['周一','周二','周三','周四','周五','周六','周日'] : ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']).map((d) => <div key={d}>{d}</div>)}</div>
-      <div className="calendar-grid">{cells.map((day) => {
+      <div className="calendar-grid" key={month.toFormat('yyyy-MM')}>{cells.map((day) => {
         const dayEvents = events.filter((e) => eventDateTime(e.dueAt, timezone).hasSame(day,'day'))
         return <div className={`calendar-cell ${day.month !== month.month ? 'outside' : ''} ${day.hasSame(now,'day') ? 'today' : ''}`} key={day.toISODate()}><span className="day-number">{day.day}</span><div className="day-events">{dayEvents.slice(0,3).map((event) => {
           const course = courses.find((c) => c.id === event.courseId)

@@ -23,6 +23,9 @@ let quitPreparation: Promise<void> | null = null
 let brightspaceSyncInFlight: Promise<ReturnType<DatabaseService['importBrightspace']>> | null = null
 let gradescopeSyncInFlight: Promise<ReturnType<DatabaseService['importGradescope']>> | null = null
 let dailyRefreshTimer: NodeJS.Timeout | null = null
+let gradescopeSessionTimer: NodeJS.Timeout | null = null
+let gradescopeSessionCheckInFlight: Promise<void> | null = null
+const GRADESCOPE_SESSION_CHECK_MS = 15 * 60 * 1000
 const DAILY_REFRESH_MS = 24 * 60 * 60 * 1000
 const DAILY_REFRESH_CHECK_MS = 60 * 60 * 1000
 
@@ -57,6 +60,7 @@ async function showOrCreateWindow() {
 async function prepareToQuit() {
   isQuitting = true
   if (dailyRefreshTimer) clearInterval(dailyRefreshTimer)
+  if (gradescopeSessionTimer) clearInterval(gradescopeSessionTimer)
   if (app.isReady()) {
     await Promise.allSettled([
       session.fromPartition(BRIGHTSPACE_SESSION_PARTITION).flushStorageData(),
@@ -202,6 +206,23 @@ async function autoSyncGradescope() {
   }
 }
 
+function maintainGradescopeSession(): Promise<void> {
+  if (gradescopeSessionCheckInFlight) return gradescopeSessionCheckInFlight
+  const autoSync = database.getState().settings.gradescopeAutoSync
+  if (autoSync === 'false' || (autoSync !== 'true' && !gradescope.getAutoLoginStatus().enabled)) {
+    return Promise.resolve()
+  }
+  gradescopeSessionCheckInFlight = gradescope.getStatus().then((status) => {
+    // Disconnect may have been requested while the check was running.
+    if (database.getState().settings.gradescopeAutoSync !== 'false') {
+      mainWindow?.webContents.send('gradescope:status-changed', status)
+    }
+  }).catch((error) => {
+    writeStartupDiagnostic(`Gradescope session maintenance failed: ${error instanceof Error ? error.name : 'Unknown error'}`)
+  }).finally(() => { gradescopeSessionCheckInFlight = null })
+  return gradescopeSessionCheckInFlight
+}
+
 function dailyRefreshDue(value?: string) {
   if (!value) return true
   const timestamp = Date.parse(value)
@@ -265,6 +286,8 @@ else {
     )
     createTray()
     await createWindow()
+    void maintainGradescopeSession()
+    gradescopeSessionTimer = setInterval(() => { void maintainGradescopeSession() }, GRADESCOPE_SESSION_CHECK_MS)
     void runDailyRefresh()
     dailyRefreshTimer = setInterval(() => { void runDailyRefresh() }, DAILY_REFRESH_CHECK_MS)
   }).catch((error) => {
@@ -326,11 +349,11 @@ ipcMain.handle('brightspace:get-log-path', () => brightspace.logPath)
 ipcMain.handle('brightspace:sync', async (_e, baseUrl: string) => {
   return runBrightspaceSync(baseUrl)
 })
-ipcMain.handle('gradescope:status', () => gradescope.getStatus())
+ipcMain.handle('gradescope:status', () => gradescope.getStatus(database.getState().settings.gradescopeAutoSync !== 'false'))
 ipcMain.handle('gradescope:connect', () => gradescope.connect())
 ipcMain.handle('gradescope:disconnect', async () => {
-  const status = await gradescope.disconnect()
   database.saveSetting({ key: 'gradescopeAutoSync', value: false })
+  const status = await gradescope.disconnect()
   return status
 })
 ipcMain.handle('gradescope:get-log-path', () => gradescope.logPath)

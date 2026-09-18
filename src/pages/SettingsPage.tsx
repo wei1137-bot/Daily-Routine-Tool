@@ -66,7 +66,9 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       .then((status) => { if (active) setGradescopeStatus(status) })
       .catch((error) => { if (active) setGradescopeError(errorMessage(error)) })
     return () => { active = false }
-  }, [])
+  }, [settings.gradescopeLastSyncAt])
+
+  useEffect(() => window.dailyRoutine.onGradescopeStatus(setGradescopeStatus), [])
 
   const saveUrl = async () => { await onSaveSetting('brightspaceBaseUrl', baseUrl.trim()) }
 

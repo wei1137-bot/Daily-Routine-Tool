@@ -21,7 +21,7 @@ export function EventRow({ event, course, onOpen, onStatus, compact = false, sta
     : undefined
   return <div className={`event-row ${event.status === 'done' ? 'completed' : ''} ${compact ? 'compact' : ''}`}>
     <button className={`status-button ${event.status}`} title={`${status(event.status)} → ${status(nextStatus)}`} aria-label={`${t('status')}: ${status(event.status)} → ${status(nextStatus)}`}
-      onClick={(e) => { e.stopPropagation(); onStatus(nextStatus) }}><Icon size={16}/></button>
+      onClick={(e) => { e.stopPropagation(); onStatus(nextStatus) }}><Icon key={event.status} size={16}/></button>
     <button className="event-main" onClick={onOpen}>
       <span className={`course-accent ${courseColorClass(course?.colorKey)}`} style={courseColorStyle(course?.colorKey)}/>
       <span className="event-copy">

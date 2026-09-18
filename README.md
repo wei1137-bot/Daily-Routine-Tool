@@ -97,6 +97,8 @@ Open **Settings → Gradescope** and choose **Login / re-login**. Sign in on Gra
 
 Gradescope does not offer a generally available student REST API, so the connector reads the authenticated, server-rendered dashboard rather than calling a private API. After the first successful sync it refreshes in the background on later launches. A separate rotating log is available under **Settings → Gradescope → Open log** and never contains credentials or cookies.
 
+With automatic login configured, connection checks renew expired sessions using the credentials encrypted in the operating system's secure storage. While running, the app checks the Gradescope session at startup and every 15 minutes, separately from the daily data refresh. Login and sync operations share a queue so concurrent checks cannot submit competing login forms. Disconnect pauses background renewal and status checks will not automatically sign back in; an explicit login or sync can reconnect.
+
 ## Demo data and reset
 
 A new installation starts empty so that a missing or moved database can never be mistaken for a successful reset. **Settings → Data → Reset demo data** remains an explicit, confirmed action for product testing and replaces all current app data.

@@ -3,6 +3,7 @@
   color: #20242c; background: #f7f8fa; font-synthesis: none;
   --border: #e3e6eb; --muted: #707782; --soft: #f1f3f6; --ink: #20242c;
   --primary: #536faf; --primary-hover: color-mix(in srgb, var(--primary) 84%, #182033); --sidebar: #f3f4f7;
+  --motion-fast: 150ms; --motion-normal: 220ms; --motion-ease: cubic-bezier(.2,.7,.2,1);
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 980px; min-height: 650px; overflow: hidden; }
@@ -249,4 +250,69 @@ select option:checked { background:var(--primary); color:white; }
   .schedule-editor-modal .schedule-review-row input:nth-of-type(4) { grid-column:4/7; grid-row:2; }
   .schedule-editor-modal .schedule-review-row input:nth-of-type(5) { grid-column:5; grid-row:1; }
   .schedule-editor-modal .schedule-review-row > .icon-button { grid-column:6; grid-row:1; }
+}
+
+/* Shared motion stays brief and never delays navigation or data updates. */
+@keyframes motion-fade-in { from { opacity:0; } to { opacity:1; } }
+@keyframes motion-soft-fade-in { from { opacity:.92; } to { opacity:1; } }
+@keyframes motion-rise-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+@keyframes motion-status-in { from { opacity:0; transform:scale(.75); } to { opacity:1; transform:none; } }
+@keyframes modal-backdrop-out { from { opacity:1; } to { opacity:0; } }
+@keyframes modal-exit { from { transform:none; } to { transform:translateY(5px) scale(.99); } }
+
+.page,.onboarding-panel { animation:motion-fade-in var(--motion-normal) var(--motion-ease); }
+.page > header { animation:motion-rise-in var(--motion-normal) var(--motion-ease); }
+.tab-content,.calendar-grid,.grade-editor,.grade-projection-table {
+  animation:motion-fade-in var(--motion-normal) var(--motion-ease);
+}
+/* Course switches stay in place and avoid compounded fades on nested content. */
+.course-page { animation:none; }
+.course-page > header,.course-page > .tabs,.course-page > .tab-content {
+  animation:motion-soft-fade-in 180ms ease-out;
+}
+.course-page .grade-editor,.course-page .grade-projection-table {
+  animation:motion-soft-fade-in 180ms ease-out;
+}
+.integration-message,.schedule-message,.onboarding-error,.error-banner,.schedule-drop-overlay {
+  animation:motion-fade-in var(--motion-fast) ease-out;
+}
+.modal-backdrop { animation-duration:var(--motion-fast); }
+.modal { animation-duration:var(--motion-normal); animation-timing-function:var(--motion-ease); }
+.modal-backdrop.is-closing { pointer-events:none; animation:modal-backdrop-out var(--motion-fast) ease-in forwards; }
+.modal-backdrop.is-closing > .modal { animation:modal-exit var(--motion-fast) ease-in forwards; }
+
+.animated-collapse {
+  display:grid; grid-template-rows:0fr; opacity:0; visibility:hidden;
+  transition:grid-template-rows var(--motion-normal) var(--motion-ease),
+    opacity var(--motion-fast) ease,visibility 0s var(--motion-normal);
+}
+.animated-collapse.is-open { grid-template-rows:1fr; opacity:1; visibility:visible; transition-delay:0s; }
+.animated-collapse-content { min-height:0; overflow:hidden; }
+.collapse-chevron { transition:transform var(--motion-normal) var(--motion-ease); }
+[aria-expanded="true"] > .collapse-chevron { transform:rotate(180deg); }
+
+.nav-item,.tabs button,.grade-panel-tabs button,.range-selector button,
+.icon-button,.text-button,.exam-card,.calendar-event,.syllabus-document-outline button {
+  transition:background-color var(--motion-fast) ease,color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,box-shadow var(--motion-fast) ease,
+    opacity var(--motion-fast) ease,transform var(--motion-fast) var(--motion-ease);
+}
+.button { transition:background-color var(--motion-fast) ease,color var(--motion-fast) ease,
+  border-color var(--motion-fast) ease,box-shadow var(--motion-fast) ease,
+  opacity var(--motion-fast) ease,transform var(--motion-fast) var(--motion-ease); }
+.button:active:not(:disabled),.icon-button:active:not(:disabled) { transform:scale(.97); }
+.switch { transition:background-color var(--motion-normal) ease; }
+.switch::after { transition:transform var(--motion-normal) var(--motion-ease); }
+.event-row { transition:opacity var(--motion-normal) ease,background-color var(--motion-fast) ease; }
+.status-button { transition:color var(--motion-fast) ease,background-color var(--motion-fast) ease; }
+.status-button:hover { background:color-mix(in srgb,var(--primary) 5%,transparent); }
+.status-button > svg { animation:motion-status-in var(--motion-fast) var(--motion-ease); }
+.exam-course-filter[open] .exam-course-options,.schedule-day-picker[open] .schedule-day-menu,
+.source-panel details[open] > pre { animation:motion-rise-in var(--motion-fast) var(--motion-ease); }
+
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after {
+    animation:none !important; transition:none !important; scroll-behavior:auto !important;
+  }
+  .button:active:not(:disabled),.icon-button:active:not(:disabled) { transform:none; }
 }

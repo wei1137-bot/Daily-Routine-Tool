@@ -4,6 +4,7 @@ import { CalendarDays, CalendarPlus, ChevronDown, ChevronUp, Clock3, MapPin, Plu
 import type { AcademicEvent, Course, CourseMeeting, EventStatus } from '../domain/types'
 import { groupForDate, isWithinNextMonth, sortEvents, type EventGroup } from '../domain/event/eventUtils'
 import { EventRow } from '../components/EventRow'
+import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { courseColorClass, courseColorStyle } from '../domain/courseColor'
 import { useI18n } from '../i18n'
 
@@ -58,10 +59,10 @@ export function Dashboard({ courses, events, meetings, timezone, hideCompleted, 
         <section className="today-classes-panel">
           <div className="today-classes-heading"><span><CalendarDays size={16}/><strong>{t('todayClasses')}</strong><span className="count-pill">{todayMeetings.length}</span></span>
             <button type="button" className="text-button" aria-expanded={todayClassesExpanded} onClick={() => setTodayClassesExpanded((value) => !value)}>
-              {todayClassesExpanded ? t('hide') : t('show')}{todayClassesExpanded ? <ChevronUp size={14}/> : <ChevronDown size={14}/>} 
+              {todayClassesExpanded ? t('hide') : t('show')}<ChevronDown size={14} className="collapse-chevron"/>
             </button>
           </div>
-          {todayClassesExpanded && <div className="today-classes-list">
+          <AnimatedCollapse open={todayClassesExpanded}><div className="today-classes-list">
             {todayMeetings.map((meeting) => {
               const course = courses.find((candidate) => candidate.id === meeting.courseId)
               const label = meeting.label === 'Lecture' ? t('lecture') : meeting.label === 'Lab' ? t('lab') : meeting.label
@@ -72,7 +73,7 @@ export function Dashboard({ courses, events, meetings, timezone, hideCompleted, 
               </article>
             })}
             {!todayMeetings.length && <p className="subtle today-classes-empty">{t('noClassesToday')}</p>}
-          </div>}
+          </div></AnimatedCollapse>
         </section>
         <section className="timeline-panel">
         {order.map((group) => {
@@ -86,13 +87,13 @@ export function Dashboard({ courses, events, meetings, timezone, hideCompleted, 
           const collapsed = collapsible && !expanded
           return <section className={`event-group ${collapsed ? 'collapsed' : ''}`} key={group}><div className="group-heading">
             {collapsible
-              ? <button type="button" className="group-toggle" aria-expanded={expanded} onClick={() => group === 'Later' ? setLaterExpanded((value) => !value) : setPastExpanded((value) => !value)}><h2>{eventGroup(group)}</h2><span>{items.length}</span>{expanded ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}</button>
+              ? <button type="button" className="group-toggle" aria-expanded={expanded} onClick={() => group === 'Later' ? setLaterExpanded((value) => !value) : setPastExpanded((value) => !value)}><h2>{eventGroup(group)}</h2><span>{items.length}</span><ChevronDown size={15} className="collapse-chevron"/></button>
               : <div className="group-label"><h2>{eventGroup(group)}</h2><span>{items.length}</span></div>}
             {group === 'Later' && laterExpanded && <div className="range-selector" role="group" aria-label={eventGroup(group)}>{([['14',t('twoWeeks')],['30',t('oneMonth')],['all',t('all')]] as Array<[LaterRange,string]>).map(([value,label]) => <button type="button" key={value} className={laterRange === value ? 'active' : ''} onClick={() => setLaterRange(value)}>{label}</button>)}</div>}
           </div>
-            {!collapsed && items.map((event) => <EventRow compact key={event.id} event={event} course={courses.find((c) => c.id === event.courseId)}
+            <AnimatedCollapse open={!collapsed}>{items.map((event) => <EventRow compact key={event.id} event={event} course={courses.find((c) => c.id === event.courseId)}
               onOpen={() => onOpenEvent(event)} onStatus={(status) => onStatus(event, status)}/>)}
-            {group === 'Later' && !collapsed && !items.length && <p className="empty-inline">{t('noUpcomingRange')}</p>}</section>
+            {group === 'Later' && !items.length && <p className="empty-inline">{t('noUpcomingRange')}</p>}</AnimatedCollapse></section>
         })}
         {!active.length && <div className="empty-state"><CalendarPlus size={28}/><h3>{t('nothingOnList')}</h3><p>{t('nothingOnListHint')}</p></div>}
         </section>

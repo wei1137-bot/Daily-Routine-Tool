@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { CalendarDays, CalendarRange, GripVertical, LayoutDashboard, Plus, Settings } from 'lucide-react'
+import { CalendarDays, CalendarRange, GripVertical, LayoutDashboard, Plus, Settings, type LucideIcon } from 'lucide-react'
 import type { Course, Page } from '../domain/types'
 import { courseColorClass, courseColorStyle } from '../domain/courseColor'
 import { moveCourseTo } from '../domain/courseOrder'
@@ -86,17 +86,17 @@ export function Sidebar({ page, courses, activeCourseId, onNavigate, onAddCourse
     setDisplayCourses(next)
     onReorderCourses(next.map((course) => course.id))
   }
-  const Nav = ({ target, label, icon: Icon, badge }: any) => (
+  const navItem = (target: Page, label: string, Icon: LucideIcon) => (
     <button className={`nav-item ${page === target ? 'active' : ''}`} onClick={() => onNavigate(target)}>
-      <Icon size={17} strokeWidth={1.8}/><span>{label}</span>{badge ? <span className="nav-badge">{badge}</span> : null}
+      <Icon size={17} strokeWidth={1.8}/><span>{label}</span>
     </button>
   )
   return <aside className="sidebar">
     <div className="brand"><div className="brand-mark"><img src="./app-icon.png" alt=""/></div><span>Daily Routine</span></div>
     <nav className="primary-nav">
-      <Nav target="dashboard" label={t('dashboard')} icon={LayoutDashboard}/>
-      <Nav target="schedule" label={t('schedule')} icon={CalendarRange}/>
-      <Nav target="calendar" label={t('calendar')} icon={CalendarDays}/>
+      {navItem('dashboard', t('dashboard'), LayoutDashboard)}
+      {navItem('schedule', t('schedule'), CalendarRange)}
+      {navItem('calendar', t('calendar'), CalendarDays)}
     </nav>
     <div className="nav-section-title">{t('courses')}</div>
     <div className="course-nav">
@@ -118,6 +118,6 @@ export function Sidebar({ page, courses, activeCourseId, onNavigate, onAddCourse
       </button>)}
       <button className="nav-item muted" onClick={onAddCourse}><Plus size={16}/><span>{t('addCourse')}</span></button>
     </div>
-    <div className="sidebar-bottom"><Nav target="settings" label={t('settings')} icon={Settings}/></div>
+    <div className="sidebar-bottom">{navItem('settings', t('settings'), Settings)}</div>
   </aside>
 }

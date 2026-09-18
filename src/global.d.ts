@@ -44,6 +44,7 @@ declare global {
       getGradescopeAutoLoginStatus(): Promise<GradescopeAutoLoginStatus>
       configureGradescopeAutoLogin(credentials: { email: string; password: string }): Promise<GradescopeAutoLoginStatus>
       disableGradescopeAutoLogin(): Promise<GradescopeAutoLoginStatus>
+      onGradescopeStatus(onChange: (status: GradescopeStatus) => void): () => void
       onGradescopeSync(onComplete: (result: GradescopeSyncResult) => void, onError: (message: string) => void): () => void
     }
   }

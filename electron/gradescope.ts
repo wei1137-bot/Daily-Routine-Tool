@@ -48,6 +48,7 @@ class GradescopeAuthRequiredError extends Error {
 
 export class GradescopeService {
   private loginWindow: BrowserWindow | null = null
+  private sessionOperation: Promise<unknown> = Promise.resolve()
 
   constructor(readonly logPath: string, readonly credentialStore: CredentialStore) {
     this.writeLog('INFO', 'Gradescope connector initialized')
@@ -57,18 +58,38 @@ export class GradescopeService {
     return session.fromPartition(GRADESCOPE_SESSION_PARTITION)
   }
 
-  async getStatus(): Promise<GradescopeStatus> {
+  private withSession<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.sessionOperation.then(operation)
+    this.sessionOperation = result.catch(() => undefined)
+    return result
+  }
+
+  getStatus(allowAutomaticLogin = true): Promise<GradescopeStatus> {
+    return this.withSession(() => this.checkStatus(allowAutomaticLogin))
+  }
+
+  private async checkStatus(allowAutomaticLogin: boolean): Promise<GradescopeStatus> {
+    const win = this.createWindow(false)
     try {
-      const response = await this.browserSession().fetch(`${BASE_URL}/account`)
-      const html = await response.text()
-      const connected = response.url.includes('/account') && /id=["']account-show["']/.test(html)
-      return { connected, message: connected ? '已保存 Gradescope 登录会话' : '尚未登录 Gradescope' }
-    } catch {
-      return { connected: false, message: '无法检查 Gradescope 会话' }
+      await this.ensureAuthenticated(win, allowAutomaticLogin)
+      await this.browserSession().flushStorageData()
+      return { connected: true, message: '已保存 Gradescope 登录会话' }
+    } catch (error) {
+      this.writeLog('WARN', 'Session check failed', { error: safeLoginError(error) })
+      return {
+        connected: false,
+        message: error instanceof GradescopeAuthRequiredError ? error.message : '无法检查 Gradescope 会话，请检查网络后重试。'
+      }
+    } finally {
+      if (!win.isDestroyed()) win.close()
     }
   }
 
-  async connect(): Promise<GradescopeStatus> {
+  connect(): Promise<GradescopeStatus> {
+    return this.withSession(() => this.connectSession())
+  }
+
+  private async connectSession(): Promise<GradescopeStatus> {
     if (this.loginWindow && !this.loginWindow.isDestroyed()) {
       this.loginWindow.show()
       this.loginWindow.focus()
@@ -108,14 +129,18 @@ export class GradescopeService {
     })
     await this.browserSession().flushStorageData()
     this.writeLog('INFO', 'Interactive login completed')
-    return this.getStatus()
+    return this.checkStatus(false)
   }
 
   getAutoLoginStatus() {
     return this.credentialStore.status()
   }
 
-  async configureAutoLogin(credentials: GradescopeCredentials) {
+  configureAutoLogin(credentials: GradescopeCredentials) {
+    return this.withSession(() => this.configureAutoLoginSession(credentials))
+  }
+
+  private async configureAutoLoginSession(credentials: GradescopeCredentials) {
     this.credentialStore.save(credentials)
     const win = this.createWindow(false)
     try {
@@ -138,15 +163,23 @@ export class GradescopeService {
     return this.credentialStore.status()
   }
 
-  async disconnect(): Promise<GradescopeStatus> {
+  disconnect(): Promise<GradescopeStatus> {
     if (this.loginWindow && !this.loginWindow.isDestroyed()) this.loginWindow.close()
+    return this.withSession(() => this.disconnectSession())
+  }
+
+  private async disconnectSession(): Promise<GradescopeStatus> {
     await this.browserSession().clearStorageData()
     await this.browserSession().clearCache()
     this.writeLog('INFO', 'Gradescope browser session disconnected')
-    return this.getStatus()
+    return { connected: false, message: 'Gradescope 会话已移除' }
   }
 
-  async sync(timezone: string, existingCourses: Array<{ code: string; name: string }> = []): Promise<GradescopePayload> {
+  sync(timezone: string, existingCourses: Array<{ code: string; name: string }> = []): Promise<GradescopePayload> {
+    return this.withSession(() => this.syncSession(timezone, existingCourses))
+  }
+
+  private async syncSession(timezone: string, existingCourses: Array<{ code: string; name: string }>): Promise<GradescopePayload> {
     this.writeLog('INFO', 'Sync started')
     const win = this.createWindow(false)
     try {
@@ -246,6 +279,7 @@ export class GradescopeService {
       this.writeLog('INFO', 'Sync completed', {
         ...payload.stats, assignments: items.length, warnings: warnings.length
       })
+      await this.browserSession().flushStorageData()
       return payload
     } catch (error) {
       this.writeLog('ERROR', 'Sync failed', { error: errorMessage(error) })

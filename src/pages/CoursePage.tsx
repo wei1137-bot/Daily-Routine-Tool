@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, ChevronDown, ChevronRight, ChevronUp, ExternalLink, FileText, Pencil, Plus, Upload, X } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronRight, ExternalLink, FileText, Pencil, Plus, Upload, X } from 'lucide-react'
 import { DateTime } from 'luxon'
 import type { AcademicEvent, Course, EventStatus, GradingItem, SyllabusFieldKey, SyllabusFieldResult, SyllabusInfo } from '../domain/types'
 import { eventDateTime, sortEvents } from '../domain/event/eventUtils'
 import { EventRow } from '../components/EventRow'
+import { AnimatedCollapse } from '../components/AnimatedCollapse'
 import { courseColorClass, courseColorStyle, courseColorVariableStyle } from '../domain/courseColor'
 import { useI18n } from '../i18n'
 import { SyllabusDocument } from '../components/SyllabusDocument'
@@ -144,12 +145,12 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
     <header className="course-hero"><div><div className="course-code-line"><span className={`course-swatch ${courseColorClass(course.colorKey)}`} style={courseColorStyle(course.colorKey)}/><span>{course.code}</span></div><h1>{courseName(course.name) || t('courseName')}</h1><p>{course.instructor || t('instructorName')} · {termName(course.term) || t('term')}</p></div>
       <button className="button secondary" onClick={onEditCourse}><Pencil size={15}/>{t('editCourse')}</button></header>
     <div className="tabs" role="tablist">{(['deadlines','syllabus'] as Tab[]).map((item) => <button key={item} className={tab === item ? 'active' : ''} onClick={() => setTab(item)}>{t(item)}</button>)}</div>
-    {tab === 'deadlines' && <div className="tab-content deadlines-tab deadlines-layout">
+    {tab === 'deadlines' && <div key="deadlines" className="tab-content deadlines-tab deadlines-layout">
       <main className="deadlines-main">
         <div className="section-heading deadlines-heading"><div><p className="eyebrow">{t('courseSchedule')}</p><h2>{t('deadlinesAndExams')}</h2></div><button className="button primary" onClick={onAddEvent}><Plus size={16}/>{t('addEvent')}</button></div>
         <section className="event-group"><div className="group-heading"><h2>{t('upcoming')}</h2><span>{upcoming.length}</span><div className="range-selector" role="group" aria-label={t('upcoming')}>{([['14',t('twoWeeks')],['30',t('oneMonth')],['all',t('all')]] as Array<[UpcomingRange,string]>).map(([value,label]) => <button type="button" key={value} className={upcomingRange === value ? 'active' : ''} onClick={() => setUpcomingRange(value)}>{label}</button>)}</div></div>{upcoming.map((event) => <EventRow compact key={event.id} event={event} course={course} onOpen={() => onOpenEvent(event)} onStatus={(s) => onStatus(event,s)}/>)}{!upcoming.length && <p className="empty-inline">{t('noUpcomingRange')}</p>}</section>
         <section className="event-group"><div className="group-heading"><h2>{t('overdue')}</h2><span>{overdue.length}</span></div>{overdue.map((event) => <EventRow compact statusClickTarget="done" key={event.id} event={event} course={course} onOpen={() => onOpenEvent(event)} onStatus={(s) => onStatus(event,s)}/>)}{!overdue.length && <p className="empty-inline">{t('nothingOverdue')}</p>}</section>
-        <section className={`event-group ${completedExpanded ? '' : 'collapsed'}`}><div className="group-heading"><button type="button" className="group-toggle" aria-expanded={completedExpanded} onClick={() => setCompletedExpanded((value) => !value)}><h2>{t('completed')}</h2><span>{completed.length}</span>{completedExpanded ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}</button></div>{completedExpanded && completed.map((event) => <EventRow compact key={event.id} event={event} course={course} onOpen={() => onOpenEvent(event)} onStatus={(s) => onStatus(event,s)}/>)}{completedExpanded && !completed.length && <p className="empty-inline">{t('nothingCompleted')}</p>}</section>
+        <section className={`event-group ${completedExpanded ? '' : 'collapsed'}`}><div className="group-heading"><button type="button" className="group-toggle" aria-expanded={completedExpanded} onClick={() => setCompletedExpanded((value) => !value)}><h2>{t('completed')}</h2><span>{completed.length}</span><ChevronDown size={15} className="collapse-chevron"/></button></div><AnimatedCollapse open={completedExpanded}>{completed.map((event) => <EventRow compact key={event.id} event={event} course={course} onOpen={() => onOpenEvent(event)} onStatus={(s) => onStatus(event,s)}/>)}{!completed.length && <p className="empty-inline">{t('nothingCompleted')}</p>}</AnimatedCollapse></section>
       </main>
       <aside className="deadline-sidebar">
         <section className="content-section deadline-notes"><div className="section-heading"><div><p className="eyebrow">{t('personal')}</p><h2>{t('notes')}</h2></div></div>
@@ -159,7 +160,7 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
         <section className="summary-card next-exam-card"><div className="next-exam-heading"><p className="eyebrow">{t('nextExam')}</p><button className="text-button" onClick={onAddExam}><Plus size={13}/>{t('addExam')}</button></div>{nextExam ? <button onClick={() => onOpenEvent(nextExam)}><strong>{nextExam.title}</strong><span>{eventDateTime(nextExam.dueAt, course.timezone, locale).toFormat('cccc, LLL d · h:mm a')}</span></button> : <p className="subtle">{t('noUpcomingExam')}</p>}</section>
       </aside>
     </div>}
-    {tab === 'syllabus' && <div className="tab-content syllabus-layout">
+    {tab === 'syllabus' && <div key="syllabus" className="tab-content syllabus-layout">
       <section className="content-section"><div className="section-heading"><div><p className="eyebrow">{t('sourceDocument')}</p><h2>{t('syllabus')}</h2></div></div>
         <div className="syllabus-field-grid" style={courseColorVariableStyle(course.colorKey)}>{syllabusFields.map((field) => <SyllabusFieldCard
           key={`${course.id}:${field.key}`} label={field.label} placeholder={field.placeholder}

@@ -34,6 +34,11 @@ contextBridge.exposeInMainWorld('dailyRoutine', {
   getGradescopeAutoLoginStatus: () => ipcRenderer.invoke('gradescope:auto-login-status'),
   configureGradescopeAutoLogin: (credentials: unknown) => ipcRenderer.invoke('gradescope:configure-auto-login', credentials),
   disableGradescopeAutoLogin: () => ipcRenderer.invoke('gradescope:disable-auto-login'),
+  onGradescopeStatus: (onChange: (status: unknown) => void) => {
+    const change = (_event: Electron.IpcRendererEvent, status: unknown) => onChange(status)
+    ipcRenderer.on('gradescope:status-changed', change)
+    return () => { ipcRenderer.removeListener('gradescope:status-changed', change) }
+  },
   onBrightspaceSync: (onComplete: (result: unknown) => void, onError: (message: string) => void) => {
     const complete = (_event: Electron.IpcRendererEvent, result: unknown) => onComplete(result)
     const error = (_event: Electron.IpcRendererEvent, message: string) => onError(message)
