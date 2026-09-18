@@ -5,7 +5,9 @@ import {
   chooseSyllabusSource,
   contentCompletionStatus,
   quizCompletionStatus,
-  simpleSyllabusCaptureReady
+  retrySimpleSyllabusCapture,
+  simpleSyllabusCaptureReady,
+  simpleSyllabusTextLooksComplete
 } from './brightspace'
 
 describe('Brightspace syllabus source selection', () => {
@@ -54,6 +56,60 @@ describe('Brightspace syllabus source selection', () => {
       completedPasses: 1,
       loading: false
     })).toBe(true)
+  })
+
+  it('distinguishes a navigation shell from a complete syllabus document', () => {
+    const navigation = `Course Information
+Course Description
+Course Learning Outcomes
+Attendance Policy
+Course Schedule
+Late Work
+Absences
+Academic Integrity
+Course Evaluation`
+    const complete = `${navigation}
+Course Information
+This section contains detailed meeting information for every student enrolled in the course.
+Course Description
+This course introduces systems programming, memory management, concurrency, and secure software development practices.
+Attendance Policy
+Students are expected to attend lectures and participate in the scheduled laboratory meetings each week.
+Academic Integrity
+All submitted programs must be the student's own work and follow the university academic integrity policy.`
+
+    expect(simpleSyllabusTextLooksComplete(navigation)).toBe(false)
+    expect(simpleSyllabusTextLooksComplete(complete)).toBe(true)
+  })
+
+  it('retries incomplete captures up to five times and stops after success', async () => {
+    const attempts: number[] = []
+    const failures: number[] = []
+    const result = await retrySimpleSyllabusCapture(async (attempt) => {
+      attempts.push(attempt)
+      return attempt === 5
+        ? { status:'success', value:'complete syllabus' }
+        : { status:'retryable', reason:'partial page' }
+    }, {
+      maxAttempts:10,
+      wait:async () => {},
+      onFailure:({ attempt }) => { failures.push(attempt) }
+    })
+
+    expect(result).toBe('complete syllabus')
+    expect(attempts).toEqual([1, 2, 3, 4, 5])
+    expect(failures).toEqual([1, 2, 3, 4])
+  })
+
+  it('does not retry when Simple Syllabus is explicitly unavailable', async () => {
+    const attempts: number[] = []
+    const result = await retrySimpleSyllabusCapture(async (attempt) => {
+      attempts.push(attempt)
+      return { status:'unavailable' }
+    }, { wait:async () => {} })
+
+    expect(result).toBeNull()
+    expect(attempts).toEqual([1])
   })
 })
 

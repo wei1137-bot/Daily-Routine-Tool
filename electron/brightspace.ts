@@ -9,6 +9,7 @@ export const BRIGHTSPACE_SESSION_PARTITION = 'persist:brightspace'
 const LP_VERSION = '1.62'
 const LE_VERSION = '1.96'
 const EXPIRED_MARKER = 'sessionExpired=1'
+const SIMPLE_SYLLABUS_MAX_ATTEMPTS = 5
 
 export interface BrightspaceCoursePayload {
   id: number
@@ -713,13 +714,34 @@ export class BrightspaceService {
     if (new URL(baseUrl).hostname.toLowerCase() !== 'purdue.brightspace.com') return null
     await this.acquireSimpleSyllabusCapture()
     try {
-      return await this.capturePurdueSimpleSyllabus(baseUrl, course, timezone)
+      return await retrySimpleSyllabusCapture(async (attempt) => {
+        this.writeLog('INFO', 'Purdue Simple Syllabus capture attempt started', {
+          courseId: course.id, course: course.name, attempt, maximumAttempts: SIMPLE_SYLLABUS_MAX_ATTEMPTS
+        })
+        return this.capturePurdueSimpleSyllabus(baseUrl, course, timezone, attempt)
+      }, {
+        maxAttempts:SIMPLE_SYLLABUS_MAX_ATTEMPTS,
+        onFailure:({ attempt, maximumAttempts, reason, retryDelayMs }) => {
+          const willRetry = attempt < maximumAttempts
+          this.writeLog('WARN', willRetry
+            ? 'Purdue Simple Syllabus capture incomplete; retry scheduled'
+            : 'Purdue Simple Syllabus capture retries exhausted', {
+            courseId: course.id, course: course.name, attempt, maximumAttempts, reason,
+            ...(willRetry ? { retryDelayMs } : {})
+          })
+        }
+      })
     } finally {
       this.releaseSimpleSyllabusCapture()
     }
   }
 
-  private async capturePurdueSimpleSyllabus(baseUrl: string, course: BrightspaceCoursePayload, timezone: string) {
+  private async capturePurdueSimpleSyllabus(
+    baseUrl: string,
+    course: BrightspaceCoursePayload,
+    timezone: string,
+    attempt: number
+  ): Promise<SimpleSyllabusCaptureAttempt<ParsedSyllabus>> {
     const launchUrl = buildPurdueSimpleSyllabusUrl(baseUrl, course.id)
     const win = new BrowserWindow({
       width: 1100,
@@ -732,6 +754,7 @@ export class BrightspaceService {
       await win.loadURL(launchUrl)
       const deadline = Date.now() + 30_000
       let bestPage: { title: string; text: string } | null = null
+      let sawDocumentFrame = false
       let firstReadableAt = 0
       let lastGrowthAt = 0
       while (Date.now() < deadline) {
@@ -744,6 +767,7 @@ export class BrightspaceService {
           }
         })
         if (frame) {
+          sawDocumentFrame = true
           const page = await frame.executeJavaScript(SIMPLE_SYLLABUS_CAPTURE_SCRIPT, true).catch(() => null) as SimpleSyllabusPageCapture | null
           if (page?.text && page.text.length > 500) {
             const observedAt = Date.now()
@@ -758,17 +782,17 @@ export class BrightspaceService {
               observedAt,
               completedPasses: page.completedPasses,
               loading: page.loading
-            })) break
+            }) && simpleSyllabusTextLooksComplete(bestPage.text)) break
           }
         }
         await new Promise((resolve) => setTimeout(resolve, 500))
       }
-      if (bestPage) {
+      if (bestPage && simpleSyllabusTextLooksComplete(bestPage.text)) {
         this.writeLog('INFO', 'Purdue Simple Syllabus read successfully', {
           courseId: course.id, course: course.name, title: bestPage.title,
-          characters: bestPage.text.length, observedMs: Date.now() - firstReadableAt
+          characters: bestPage.text.length, observedMs: Date.now() - firstReadableAt, attempt
         })
-        return parseSyllabus({
+        return { status:'success', value:parseSyllabus({
           courseId: course.id,
           text: bestPage.text,
           filePath: null,
@@ -776,15 +800,23 @@ export class BrightspaceService {
           timezone,
           courseName: course.name,
           sourceKind: 'simple-syllabus-v2'
-        })
+        }) }
       }
-      this.writeLog('INFO', 'No published Purdue Simple Syllabus found', { courseId: course.id, course: course.name })
-      return null
+      if (bestPage) {
+        return { status:'retryable', reason:`incomplete document body (${bestPage.text.length} characters)` }
+      }
+      const shellText = await win.webContents.executeJavaScript('document.body?.innerText || ""', true).catch(() => '') as string
+      if (!sawDocumentFrame && simpleSyllabusExplicitlyUnavailable(shellText)) {
+        this.writeLog('INFO', 'No published Purdue Simple Syllabus found', {
+          courseId: course.id, course: course.name, attempt
+        })
+        return { status:'unavailable' }
+      }
+      return { status:'retryable', reason:sawDocumentFrame
+        ? 'document frame returned no readable body'
+        : 'document frame did not load' }
     } catch (error) {
-      this.writeLog('WARN', 'Purdue Simple Syllabus could not be opened', {
-        courseId: course.id, course: course.name, error: errorMessage(error)
-      })
-      return null
+      return { status:'retryable', reason:errorMessage(error) }
     } finally {
       if (!win.isDestroyed()) win.destroy()
     }
@@ -833,6 +865,50 @@ export function chooseSyllabusSource<T>(sources: { simpleSyllabus: T | null; ove
   return null
 }
 
+export type SimpleSyllabusCaptureAttempt<T> =
+  | { status: 'success'; value: T }
+  | { status: 'unavailable' }
+  | { status: 'retryable'; reason: string }
+
+export async function retrySimpleSyllabusCapture<T>(
+  capture: (attempt: number) => Promise<SimpleSyllabusCaptureAttempt<T>>,
+  options: {
+    maxAttempts?: number
+    wait?: (milliseconds: number) => Promise<void>
+    onFailure?: (details: {
+      attempt: number
+      maximumAttempts: number
+      reason: string
+      retryDelayMs: number
+    }) => void
+  } = {}
+) {
+  const maximumAttempts = Math.max(1, Math.min(SIMPLE_SYLLABUS_MAX_ATTEMPTS, options.maxAttempts ?? SIMPLE_SYLLABUS_MAX_ATTEMPTS))
+  const wait = options.wait ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)))
+  for (let attempt = 1; attempt <= maximumAttempts; attempt++) {
+    let result: SimpleSyllabusCaptureAttempt<T>
+    try {
+      result = await capture(attempt)
+    } catch (error) {
+      result = { status:'retryable', reason:errorMessage(error) }
+    }
+    if (result.status === 'success') return result.value
+    if (result.status === 'unavailable') return null
+    const retryDelayMs = simpleSyllabusRetryDelay(attempt)
+    options.onFailure?.({ attempt, maximumAttempts, reason:result.reason, retryDelayMs })
+    if (attempt < maximumAttempts) await wait(retryDelayMs)
+  }
+  return null
+}
+
+function simpleSyllabusRetryDelay(attempt: number) {
+  return Math.min(4_000, 500 * 2 ** Math.max(0, attempt - 1))
+}
+
+function simpleSyllabusExplicitlyUnavailable(value: string) {
+  return /(?:no (?:published )?syllabus|syllabus (?:is )?not (?:published|available)|requested resource is not available)/i.test(value)
+}
+
 export function assignmentCompletionStatus(payload: unknown): BrightspaceCompletionStatus {
   if (!Array.isArray(payload)) return 'unknown'
   // The current-user submissions route only returns EntityDropbox records after
@@ -875,6 +951,45 @@ export function simpleSyllabusCaptureReady(input: {
     && input.observedAt - input.lastGrowthAt >= 2_000
 }
 
+const SIMPLE_SYLLABUS_SECTION_NAMES = [
+  'Course Information', 'Instructor(s) Contact Information', 'Instructor Contact Information',
+  'Course Description', 'Course Learning Outcomes', 'Teaching Philosophy', 'How to Succeed in this Course',
+  'Learning Resources, Technology & Texts', 'Assignments', 'Grading Scale', 'Grades and Grade Reports',
+  'Attendance Policy', 'Course Schedule', 'Netiquette', 'Regrade Requests', 'Late Work', 'Absences',
+  'Academic Integrity', 'AI Policy', 'Nondiscrimination Statement', 'Accessibility', 'Accommodations',
+  'Mental Health/Wellness Statement', 'Emergency Preparedness', 'Student-Related Policies',
+  'University Policies', 'Grade Appeals Process', 'Basic Needs Program', 'Course Evaluation'
+]
+
+export function simpleSyllabusTextLooksComplete(text: string) {
+  const lines = text.replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean)
+  const sectionByHeading = new Map(SIMPLE_SYLLABUS_SECTION_NAMES.map((name) => [simpleHeadingKey(name), name]))
+  const terminalSections = new Set([
+    'Academic Integrity', 'Nondiscrimination Statement', 'Accessibility', 'Accommodations',
+    'Mental Health/Wellness Statement', 'Emergency Preparedness', 'Student-Related Policies',
+    'University Policies', 'Grade Appeals Process', 'Basic Needs Program', 'Course Evaluation'
+  ])
+  const meaningful = new Set<string>()
+  for (let index = 0; index < lines.length; index++) {
+    const section = sectionByHeading.get(simpleHeadingKey(lines[index]))
+    if (!section) continue
+    let hasProse = false
+    for (let cursor = index + 1; cursor < lines.length; cursor++) {
+      if (sectionByHeading.has(simpleHeadingKey(lines[cursor]))) break
+      if ((lines[cursor].match(/[A-Za-z0-9]+/g)?.length ?? 0) >= 8) {
+        hasProse = true
+        break
+      }
+    }
+    if (hasProse) meaningful.add(section)
+  }
+  return meaningful.size >= 3 && [...meaningful].some((section) => terminalSections.has(section))
+}
+
+function simpleHeadingKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
 // Simple Syllabus lazily fills long pages while they are scrolled. Jumping straight
 // to the bottom can leave most of the document unloaded, and innerText also inserts
 // line wraps based on platform font metrics. This browser-side scanner advances one
@@ -885,7 +1000,7 @@ const SIMPLE_SYLLABUS_CAPTURE_SCRIPT = String.raw`(() => {
     'FORM','H1','H2','H3','H4','H5','H6','HEADER','HR','LI','MAIN','NAV','OL','P','PRE','SECTION','TABLE',
     'TBODY','TD','TFOOT','TH','THEAD','TR','UL'
   ])
-  const ignoredTags = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','PATH'])
+  const ignoredTags = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','PATH','NAV'])
   const separatedInlineTags = new Set(['A','BUTTON','LABEL','SPAN'])
   const output = []
   const newline = () => {
@@ -902,6 +1017,9 @@ const SIMPLE_SYLLABUS_CAPTURE_SCRIPT = String.raw`(() => {
       return
     }
     if (node.nodeType !== 1 || ignoredTags.has(node.tagName)) return
+    if (node.hidden || node.getAttribute('aria-hidden') === 'true') return
+    const style = getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return
     if (node.tagName === 'BR') { newline(); return }
     const isBlock = blockTags.has(node.tagName)
     const isSeparatedInline = separatedInlineTags.has(node.tagName)
@@ -911,7 +1029,9 @@ const SIMPLE_SYLLABUS_CAPTURE_SCRIPT = String.raw`(() => {
     if (isBlock) newline()
     else if (isSeparatedInline) space()
   }
-  if (document.body) walk(document.body)
+  const contentRoot = document.querySelector('main article, main [role="document"], [role="main"] article, [role="document"], main, article')
+    || document.body
+  if (contentRoot) walk(contentRoot)
   const text = output.join('')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
@@ -919,7 +1039,9 @@ const SIMPLE_SYLLABUS_CAPTURE_SCRIPT = String.raw`(() => {
     .trim()
 
   const stateKey = '__dailyRoutineSyllabusScanV2'
-  const candidates = [document.scrollingElement, ...document.querySelectorAll('*')]
+  const relatedElements = contentRoot ? [contentRoot, ...contentRoot.querySelectorAll('*')] : []
+  for (let ancestor = contentRoot?.parentElement; ancestor; ancestor = ancestor.parentElement) relatedElements.push(ancestor)
+  const candidates = [...new Set([document.scrollingElement, ...relatedElements])]
     .filter((element) => {
       if (!element || element.scrollHeight <= element.clientHeight + 100) return false
       if (element === document.scrollingElement) return true
