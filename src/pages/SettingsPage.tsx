@@ -3,6 +3,7 @@ import { Cloud, Database, FileText, GraduationCap, KeyRound, Link2, Loader2, Mai
 import type { AppState, BrightspaceStatus, Course, GradescopeAutoLoginStatus, GradescopeStatus } from '../domain/types'
 import { useI18n } from '../i18n'
 import { Modal } from '../components/Modal'
+import { readableIpcError } from '../services/ipcError'
 
 const DEFAULT_BRIGHTSPACE_URL = 'https://purdue.brightspace.com'
 const accentColors = ['#536faf','#68718f','#547b76','#806e86','#89745f']
@@ -43,7 +44,7 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
   useEffect(() => { window.dailyRoutine.getDataPath().then(setDataPath) }, [])
   useEffect(() => { window.dailyRoutine.getBrightspaceLogPath().then(setLogPath) }, [])
   useEffect(() => { window.dailyRoutine.getGradescopeLogPath().then(setGradescopeLogPath) }, [])
-  useEffect(() => { window.dailyRoutine.getGradescopeAutoLoginStatus().then(setAutoLoginStatus).catch((error) => setGradescopeError(errorMessage(error))) }, [])
+  useEffect(() => { window.dailyRoutine.getGradescopeAutoLoginStatus().then(setAutoLoginStatus).catch((error) => setGradescopeError(readableIpcError(error))) }, [])
   useEffect(() => { window.dailyRoutine.getWindowPreferences().then(setWindowPreferences) }, [])
   useEffect(() => { setZoomPercent(normalizedZoom(settings.appZoomPercent)) }, [settings.appZoomPercent])
   useEffect(() => {
@@ -57,20 +58,25 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
     let active = true
     window.dailyRoutine.getBrightspaceStatus(baseUrl)
       .then((status) => { if (active) setBrightspaceStatus(status) })
-      .catch((error) => { if (active) setIntegrationError(errorMessage(error)) })
+      .catch((error) => { if (active) setIntegrationError(readableIpcError(error)) })
     return () => { active = false }
   }, [])
   useEffect(() => {
     let active = true
     window.dailyRoutine.getGradescopeStatus()
       .then((status) => { if (active) setGradescopeStatus(status) })
-      .catch((error) => { if (active) setGradescopeError(errorMessage(error)) })
+      .catch((error) => { if (active) setGradescopeError(readableIpcError(error)) })
     return () => { active = false }
   }, [settings.gradescopeLastSyncAt])
 
   useEffect(() => window.dailyRoutine.onGradescopeStatus(setGradescopeStatus), [])
+  useEffect(() => window.dailyRoutine.onBrightspaceStatus(setBrightspaceStatus), [])
 
   const saveUrl = async () => { await onSaveSetting('brightspaceBaseUrl', baseUrl.trim()) }
+  const refreshBrightspaceStatus = async () => {
+    try { setBrightspaceStatus(await window.dailyRoutine.getBrightspaceStatus(baseUrl)) }
+    catch { /* Preserve the actionable sync error if status refresh also fails. */ }
+  }
 
   const startWindowSizeEdit = async () => {
     setWindowPreferences(await window.dailyRoutine.getWindowPreferences())
@@ -119,14 +125,14 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       setMessage(language === 'zh' ? '已连接，正在读取课程、作业与测验…' : 'Connected. Reading courses, assignments, and quizzes…')
       await applySync()
     } catch (error) {
-      setMessage(undefined); setIntegrationError(errorMessage(error))
+      setMessage(undefined); setIntegrationError(readableIpcError(error)); await refreshBrightspaceStatus()
     } finally { setBusy(undefined) }
   }
 
   const sync = async () => {
     setBusy('sync'); setIntegrationError(undefined); setMessage(language === 'zh' ? '正在读取 Brightspace…' : 'Reading Brightspace…')
     try { await saveUrl(); await applySync() }
-    catch (error) { setMessage(undefined); setIntegrationError(errorMessage(error)) }
+    catch (error) { setMessage(undefined); setIntegrationError(readableIpcError(error)); await refreshBrightspaceStatus() }
     finally { setBusy(undefined) }
   }
 
@@ -134,7 +140,7 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
     if (!confirm(language === 'zh' ? '在此电脑上断开 Brightspace？已导入的课程和截止日期将保留。' : 'Disconnect Brightspace on this computer? Imported courses and deadlines will remain.')) return
     setBusy('disconnect'); setIntegrationError(undefined); setMessage(undefined)
     try { setBrightspaceStatus(await window.dailyRoutine.disconnectBrightspace(baseUrl)); setMessage(language === 'zh' ? 'Brightspace 会话已移除，导入的数据已保留。' : 'Brightspace session removed. Imported data was kept.') }
-    catch (error) { setIntegrationError(errorMessage(error)) }
+    catch (error) { setIntegrationError(readableIpcError(error)) }
     finally { setBusy(undefined) }
   }
 
@@ -159,14 +165,14 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       setGradescopeMessage(language === 'zh' ? '已连接，正在读取当前课程和作业截止日期…' : 'Connected. Reading current courses and assignment deadlines…')
       await applyGradescopeSync()
     } catch (error) {
-      setGradescopeMessage(undefined); setGradescopeError(errorMessage(error))
+      setGradescopeMessage(undefined); setGradescopeError(readableIpcError(error))
     } finally { setGradescopeBusy(undefined) }
   }
 
   const syncGradescope = async () => {
     setGradescopeBusy('sync'); setGradescopeError(undefined); setGradescopeMessage(language === 'zh' ? '正在读取 Gradescope…' : 'Reading Gradescope…')
     try { await applyGradescopeSync() }
-    catch (error) { setGradescopeMessage(undefined); setGradescopeError(errorMessage(error)) }
+    catch (error) { setGradescopeMessage(undefined); setGradescopeError(readableIpcError(error)) }
     finally { setGradescopeBusy(undefined) }
   }
 
@@ -176,7 +182,7 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
     try {
       setGradescopeStatus(await window.dailyRoutine.disconnectGradescope())
       setGradescopeMessage(language === 'zh' ? 'Gradescope 会话已移除，导入的截止日期已保留。' : 'Gradescope session removed. Imported deadlines were kept.')
-    } catch (error) { setGradescopeError(errorMessage(error)) }
+    } catch (error) { setGradescopeError(readableIpcError(error)) }
     finally { setGradescopeBusy(undefined) }
   }
 
@@ -190,7 +196,7 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       setGradescopeMessage(language === 'zh' ? '自动登录已验证并加密保存，正在同步 Gradescope…' : 'Automatic login verified and encrypted. Syncing Gradescope…')
       await applyGradescopeSync()
     } catch (error) {
-      setCredentialError(errorMessage(error))
+      setCredentialError(readableIpcError(error))
     } finally { setCredentialBusy(false) }
   }
 
@@ -200,7 +206,7 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       setAutoLoginStatus(await window.dailyRoutine.disableGradescopeAutoLogin())
       setCredentialEmail(''); setCredentialPassword('')
       setGradescopeMessage(language === 'zh' ? '自动登录已关闭，加密凭据已删除。' : 'Automatic login disabled and encrypted credentials removed.')
-    } catch (error) { setGradescopeError(errorMessage(error)) }
+    } catch (error) { setGradescopeError(readableIpcError(error)) }
   }
 
   return <div className="page settings-page"><header className="page-header"><div><p className="eyebrow">{t('preferences')}</p><h1>{t('settings')}</h1><p className="subtitle">{t('settingsSubtitle')}</p></div></header>
@@ -261,8 +267,4 @@ export function SettingsPage({ courses, settings, onSaveSetting, onStateChange, 
       </form>
     </Modal>}
   </div>
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
 }

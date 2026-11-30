@@ -22,7 +22,7 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
   onOpenEvent: (event: AcademicEvent) => void; onStatus: (event: AcademicEvent, status: EventStatus) => void
   onSaveSyllabus: (value: SyllabusInfo) => void; onSaveGrades: (items: GradingItem[], gradingMode: GradingMode, target: number) => void
 }) {
-  const { locale, t, courseName, termName } = useI18n()
+  const { language, locale, t, courseName, termName } = useI18n()
   const [tab, setTab] = useState<Tab>('deadlines')
   const [notes, setNotes] = useState(course.notes)
   const notesRef = useRef<HTMLTextAreaElement>(null)
@@ -36,6 +36,7 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
   const [upcomingRange, setUpcomingRange] = useState<UpcomingRange>('14')
   const [completedExpanded, setCompletedExpanded] = useState(false)
   const [syllabusViewerOpen, setSyllabusViewerOpen] = useState(false)
+  const [syllabusViewerChinese, setSyllabusViewerChinese] = useState(false)
   useEffect(() => { setNotes(course.notes); setTab('deadlines'); setUpcomingRange('14'); setCompletedExpanded(false); setSyllabusViewerOpen(false); setGradePanel('breakdown'); setGradePlanDirty(false); setEditingGradeId(undefined); setGradeEditSnapshot(undefined) }, [course.id])
   useEffect(() => { setSyllabusDraft(syllabus ?? blankSyllabus(course.id)); setGradesDraft(lossOnlyGrades(gradingItems, gradingDisplayMode)); setGradeTargetDraft(gradingTarget) }, [course.id, syllabus, gradingItems, gradingDisplayMode, gradingTarget])
   useEffect(() => {
@@ -165,6 +166,7 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
         <div className="syllabus-field-grid" style={courseColorVariableStyle(course.colorKey)}>{syllabusFields.map((field) => <SyllabusFieldCard
           key={`${course.id}:${field.key}`} label={field.label} placeholder={field.placeholder}
           result={syllabusFieldResults(syllabusDraft)[field.key]} sourceUnavailable={t('sourceUnavailable')}
+          summaryTranslation={language === 'zh' ? syllabusDraft.summaryTranslationsZh?.[field.key] || syllabusDraft.aiAnalysis?.fields[field.key]?.summaryZh : undefined}
           parsedAnswer={t('parsedAnswer')} manuallyCorrected={t('manuallyCorrected')} holdOriginal={t('holdOriginal')}
           cancelLabel={t('cancel')} pageLabel={(page) => locale === 'zh' ? `第 ${page} 页` : `Page ${page}`}
           onSave={(result) => saveSyllabusField(field.key, result)}/>)}</div>
@@ -227,7 +229,8 @@ export function CoursePage({ course, events, syllabus, gradingItems, gradingDisp
     {syllabusViewerOpen && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSyllabusViewerOpen(false) }}>
       <section className="modal wide syllabus-viewer" role="dialog" aria-modal="true" aria-label={t('fullSyllabus')}>
         <header><div><p className="eyebrow">{t('sourceDocument')}</p><h2>{syllabusDraft.fileName || `${course.code} ${t('syllabus')}`}</h2></div><button className="icon-button" aria-label={t('closeSyllabus')} onClick={() => setSyllabusViewerOpen(false)}><X size={18}/></button></header>
-        <div className="syllabus-viewer-body"><SyllabusDocument content={syllabusDraft.rawText?.trim() || syllabusDraft.rawSummary?.trim() || ''} emptyText={t('noSyllabus')} overviewTitle={t('syllabusOverview')} contentsTitle={t('syllabusContents')}/></div>
+        {syllabusDraft.aiAnalysis?.documentTranslationZh && <div className="syllabus-language-switch"><button className={`button small ${syllabusViewerChinese ? 'secondary' : 'primary'}`} onClick={() => setSyllabusViewerChinese(false)}>English 原文</button><button className={`button small ${syllabusViewerChinese ? 'primary' : 'secondary'}`} onClick={() => setSyllabusViewerChinese(true)}>中文译文</button></div>}
+        <div className="syllabus-viewer-body"><SyllabusDocument content={(syllabusViewerChinese && syllabusDraft.aiAnalysis?.documentTranslationZh) || syllabusDraft.rawText?.trim() || syllabusDraft.rawSummary?.trim() || ''} emptyText={t('noSyllabus')} overviewTitle={t('syllabusOverview')} contentsTitle={t('syllabusContents')}/></div>
         <footer className="syllabus-viewer-actions"><button className="text-button" onClick={attach}>{t('clickReplace')}</button><div>{syllabusDraft.filePath && <button className="button secondary" onClick={() => window.dailyRoutine.openPath(syllabusDraft.filePath!)}><ExternalLink size={15}/>{t('openPdf')}</button>}<button className="button primary" onClick={() => setSyllabusViewerOpen(false)}>{t('done')}</button></div></footer>
       </section>
     </div>}

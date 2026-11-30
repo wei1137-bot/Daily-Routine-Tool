@@ -12,7 +12,7 @@ interface Props {
 }
 
 export function Sidebar({ page, courses, activeCourseId, onNavigate, onAddCourse, onReorderCourses }: Props) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const [displayCourses, setDisplayCourses] = useState(courses)
   const [draggingId, setDraggingId] = useState<string>()
   const orderRef = useRef(courses)
@@ -95,6 +95,7 @@ export function Sidebar({ page, courses, activeCourseId, onNavigate, onAddCourse
     <div className="brand"><div className="brand-mark"><img src="./app-icon.png" alt=""/></div><span>Daily Routine</span></div>
     <nav className="primary-nav">
       {navItem('dashboard', t('dashboard'), LayoutDashboard)}
+      {navItem('planner', language === 'zh' ? '我的日程' : 'My agenda', CalendarDays)}
       {navItem('schedule', t('schedule'), CalendarRange)}
       {navItem('calendar', t('calendar'), CalendarDays)}
     </nav>

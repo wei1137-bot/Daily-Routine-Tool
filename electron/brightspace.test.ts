@@ -4,11 +4,21 @@ import {
   buildPurdueSimpleSyllabusUrl,
   chooseSyllabusSource,
   contentCompletionStatus,
+  isBrightspaceAuthenticationFailure,
   quizCompletionStatus,
   retrySimpleSyllabusCapture,
   simpleSyllabusCaptureReady,
   simpleSyllabusTextLooksComplete
 } from './brightspace'
+
+describe('Brightspace authentication failure detection', () => {
+  it('treats rejected token requests and expired-session responses as reauthentication', () => {
+    expect(isBrightspaceAuthenticationFailure(401, '')).toBe(true)
+    expect(isBrightspaceAuthenticationFailure(403, '')).toBe(true)
+    expect(isBrightspaceAuthenticationFailure(200, '<a href="/?sessionExpired=1">login</a>')).toBe(true)
+    expect(isBrightspaceAuthenticationFailure(500, 'server error')).toBe(false)
+  })
+})
 
 describe('Brightspace syllabus source selection', () => {
   it('prefers the course-scoped Simple Syllabus over overview text', () => {

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { extractPdfDocument, extractPdfText } from './syllabus-parser'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseService } from './database'
+import { AssistantTools } from './assistant-tools'
 
 function textPdf(value: string) {
   const escaped = value.replace(/([\\()])/g, '\\$1')
@@ -34,5 +39,20 @@ describe('packaged-compatible PDF parsing', () => {
     expect(document.pages).toHaveLength(1)
     expect(document.pages[0]).toMatchObject({ page:1 })
     expect(document.pages[0].text).toContain('Attendance is required.')
+  })
+  it('lets the assistant read and cache a manually attached PDF without changing source fields', async () => {
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'assistant-pdf-'))
+    try {
+      const pdf=path.join(root,'syllabus.pdf')
+      fs.writeFileSync(pdf,textPdf('Attendance is optional.'))
+      const database=await DatabaseService.create(path.join(root,'db.sqlite'))
+      database.saveCourse({id:'pdf',code:'TEST 101',name:'Test',instructor:'',term:'Fall 2026',timezone:'America/New_York',colorKey:'blue',notes:''})
+      database.saveSyllabus({courseId:'pdf',filePath:pdf,fileName:'syllabus.pdf',rawSummary:'Manual summary',attendancePolicy:'',officeHours:'',latePolicy:''})
+      const tools=new AssistantTools(database,()=>{},()=>{})
+      const result=await tools.execute('get_syllabus',{courseId:'pdf'}) as any
+      expect(result.original).toContain('Attendance is optional.')
+      expect(result.sourceHash).toHaveLength(64)
+      expect(database.getState().syllabi[0]).toMatchObject({rawSummary:'Manual summary',rawText:result.original,filePath:pdf})
+    } finally { fs.rmSync(root,{recursive:true,force:true}) }
   })
 })

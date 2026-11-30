@@ -56,8 +56,12 @@ export interface BrightspaceStatus {
   message: string
 }
 
+export interface BrightspaceSyncOptions {
+  allowInteractiveRecovery?: boolean
+}
+
 class BrightspaceAuthRequiredError extends Error {
-  constructor(message = 'Brightspace 登录已过期，请重新连接。') {
+  constructor(message = 'Brightspace 登录已过期，请重新连接。', readonly status?: number) {
     super(message)
     this.name = 'BrightspaceAuthRequiredError'
   }
@@ -105,7 +109,12 @@ export class BrightspaceService {
   async connect(value: string): Promise<BrightspaceStatus> {
     const baseUrl = this.normalizeBaseUrl(value)
     this.writeLog('INFO', 'Interactive login started', { baseUrl })
-    await this.captureAuthenticatedContext(baseUrl, true, 10 * 60_000)
+    // "Connect / sign in again" must not accept a stale d2lSessionVal cookie as
+    // proof of a fresh login. Start from a clean integration session so Purdue
+    // SSO is actually allowed to establish a new server-side session.
+    await this.clearBrowserSession()
+    const { csrfToken } = await this.captureAuthenticatedContext(baseUrl, true, 10 * 60_000)
+    await this.mintToken(this.browserSession(), baseUrl, csrfToken)
     await this.browserSession().flushStorageData()
     this.writeLog('INFO', 'Interactive login completed', { baseUrl })
     return this.getStatus(baseUrl)
@@ -114,19 +123,35 @@ export class BrightspaceService {
   async disconnect(value: string): Promise<BrightspaceStatus> {
     const baseUrl = this.normalizeBaseUrl(value)
     if (this.loginWindow && !this.loginWindow.isDestroyed()) this.loginWindow.close()
-    await this.browserSession().clearStorageData()
-    await this.browserSession().clearCache()
+    await this.clearBrowserSession()
     this.writeLog('INFO', 'Brightspace browser session disconnected', { baseUrl })
     return this.getStatus(baseUrl)
   }
 
-  async sync(value: string, timezone: string): Promise<BrightspacePayload> {
+  async keepAlive(value: string): Promise<BrightspaceStatus> {
+    const baseUrl = this.normalizeBaseUrl(value)
+    this.writeLog('INFO', 'Hourly session keep-alive started', { baseUrl })
+    try {
+      await this.acquireAccessToken(this.browserSession(), baseUrl, false)
+      await this.browserSession().flushStorageData()
+      this.writeLog('INFO', 'Hourly session keep-alive completed', { baseUrl })
+      return this.getStatus(baseUrl)
+    } catch (error) {
+      this.writeLog('WARN', 'Hourly session keep-alive failed', { error: errorMessage(error) })
+      throw error
+    }
+  }
+
+  async sync(value: string, timezone: string, options: BrightspaceSyncOptions = {}): Promise<BrightspacePayload> {
     const baseUrl = this.normalizeBaseUrl(value)
     this.writeLog('INFO', 'Sync started', { baseUrl })
     try {
-      const { csrfToken } = await this.captureAuthenticatedContext(baseUrl, false, 30_000)
       const browserSession = this.browserSession()
-      const token = await this.mintToken(browserSession, baseUrl, csrfToken)
+      const token = await this.acquireAccessToken(
+        browserSession,
+        baseUrl,
+        options.allowInteractiveRecovery === true
+      )
       this.completionStatusCache.clear()
       const currentUserId = await this.fetchCurrentUserId(browserSession, baseUrl, token)
       const enrolledCourses = await this.fetchCourses(browserSession, baseUrl, token)
@@ -256,13 +281,78 @@ export class BrightspaceService {
       }
       const suffix = details ? ` ${JSON.stringify(details)}` : ''
       fs.appendFileSync(this.logPath, `${new Date().toISOString()} [${level}] ${message}${suffix}\n`, 'utf8')
-    } catch {
+    } catch (error) {
       // Logging must never make a Brightspace operation fail.
+      console.warn('Brightspace logging failed:', error instanceof Error ? error.message : String(error))
     }
   }
 
   recordImportSummary(summary: Record<string, unknown>) {
     this.writeLog('INFO', 'Database import completed', summary)
+  }
+
+  private async clearBrowserSession() {
+    const browserSession = this.browserSession()
+    await browserSession.clearStorageData()
+    await browserSession.clearCache()
+  }
+
+  private async clearBrightspaceSession(baseUrl: string) {
+    const browserSession = this.browserSession()
+    // Keep Purdue/Microsoft identity-provider storage so a background refresh
+    // can silently establish a new Brightspace session when SSO is still valid.
+    await browserSession.clearStorageData({ origin: baseUrl })
+    await browserSession.clearCache()
+  }
+
+  private async acquireAccessToken(
+    browserSession: Session,
+    baseUrl: string,
+    allowInteractiveRecovery: boolean
+  ) {
+    try {
+      const { csrfToken } = await this.captureAuthenticatedContext(baseUrl, false, 30_000)
+      return await this.mintToken(browserSession, baseUrl, csrfToken)
+    } catch (error) {
+      if (!(error instanceof BrightspaceAuthRequiredError)) throw error
+
+      this.writeLog('WARN', 'Saved Brightspace session is no longer authorized; clearing it', {
+        interactiveRecovery: allowInteractiveRecovery
+      })
+      await this.clearBrightspaceSession(baseUrl)
+      if (!allowInteractiveRecovery && error.status === undefined) {
+        throw new BrightspaceAuthRequiredError('Brightspace 登录已过期，请重新连接。')
+      }
+
+      this.writeLog('INFO', allowInteractiveRecovery
+        ? 'Interactive authentication recovery started'
+        : 'Silent authentication recovery started')
+      try {
+        const { csrfToken } = await this.captureAuthenticatedContext(
+          baseUrl,
+          allowInteractiveRecovery,
+          allowInteractiveRecovery ? 10 * 60_000 : 30_000
+        )
+        const token = await this.mintToken(browserSession, baseUrl, csrfToken)
+        await browserSession.flushStorageData()
+        this.writeLog('INFO', allowInteractiveRecovery
+          ? 'Interactive authentication recovery completed'
+          : 'Silent authentication recovery completed')
+        return token
+      } catch (recoveryError) {
+        await this.clearBrightspaceSession(baseUrl)
+        if (!allowInteractiveRecovery) {
+          throw new BrightspaceAuthRequiredError('Brightspace 登录已过期，请重新连接。')
+        }
+        if (recoveryError instanceof BrightspaceAuthRequiredError && recoveryError.status) {
+          throw new BrightspaceAuthRequiredError(
+            `重新登录后 Brightspace 仍拒绝访问令牌（HTTP ${recoveryError.status}）。请稍后重试或检查 Purdue Brightspace 状态。`,
+            recoveryError.status
+          )
+        }
+        throw recoveryError
+      }
+    }
   }
 
   private async captureAuthenticatedContext(baseUrl: string, visible: boolean, timeoutMs: number) {
@@ -416,7 +506,9 @@ export class BrightspaceService {
       method: 'POST', headers, body: 'scope=*:*:*'
     })
     const body = await response.text()
-    if (body.includes(EXPIRED_MARKER)) throw new BrightspaceAuthRequiredError()
+    if (isBrightspaceAuthenticationFailure(response.status, body)) {
+      throw new BrightspaceAuthRequiredError('Brightspace 登录会话已失效。', response.status)
+    }
     if (!response.ok) throw new Error(`Brightspace 令牌请求失败（HTTP ${response.status}）`)
     const token = parseJson(body)?.access_token
     if (typeof token !== 'string' || !token) throw new Error('Brightspace 未返回访问令牌。')
@@ -845,6 +937,10 @@ export class BrightspaceService {
     if (payload === null) throw new Error('响应不是 JSON')
     return payload
   }
+}
+
+export function isBrightspaceAuthenticationFailure(status: number, body: string) {
+  return status === 401 || status === 403 || body.includes(EXPIRED_MARKER)
 }
 
 export function buildPurdueSimpleSyllabusUrl(baseUrl: string, courseId: number) {

@@ -19,7 +19,10 @@ export interface SyllabusInfo {
   attendancePolicy: string; latePolicy: string; officeHours: string; rawSummary: string
   sourceType?: string | null; sourceExternalId?: string | null; rawText?: string | null
   userEdited?: boolean; fieldResults?: Record<SyllabusFieldKey, SyllabusFieldResult>
+  aiAnalysis?: { fields:Record<SyllabusFieldKey, AiSyllabusField>; documentTranslationZh?:string; updatedAt?:string }
+  summaryTranslationsZh?: Partial<Record<SyllabusFieldKey, string>>
 }
+export interface AiSyllabusField { summaryZh:string; sources:Array<{ quote:string; translationZh:string; page:number|null }> }
 
 export type SyllabusFieldKey = 'rawSummary' | 'officeHours' | 'attendancePolicy' | 'latePolicy'
 export interface SyllabusHighlight { start: number; end: number }
@@ -60,13 +63,18 @@ export interface EventPlan {
   plannedDate: string
 }
 
+export interface PlannerTask {
+  id: string; title: string; date: string | null; time: string | null
+  done: boolean; rawText: string; createdAt?: string; updatedAt?: string
+}
+
 export interface AppState {
   courses: Course[]; events: AcademicEvent[]; syllabi: SyllabusInfo[]
   gradingItems: GradingItem[]; meetings: CourseMeeting[]; detectedEvents: DetectedEvent[]
-  eventPlans: EventPlan[]; settings: Record<string, string>
+  eventPlans: EventPlan[]; plannerTasks?: PlannerTask[]; settings: Record<string, string>
 }
 
-export type Page = 'dashboard' | 'schedule' | 'calendar' | 'settings' | 'course'
+export type Page = 'planner' | 'dashboard' | 'schedule' | 'calendar' | 'settings' | 'course'
 
 export interface BrightspaceStatus {
   connected: boolean; baseUrl: string; message: string

@@ -5,6 +5,7 @@ import type { BrightspaceCompletionStatus, BrightspacePayload } from './brightsp
 import type { GradescopePayload } from './gradescope'
 import { academicCourseCode, normalizeCourseCode, normalizedCourseName } from './course-code'
 import { extractPdfDocument, parseSyllabus, type SyllabusFieldKey, type SyllabusFieldResult, type SyllabusSourceKind } from './syllabus-parser'
+import { AI_SYLLABUS_FIELDS, syllabusFingerprint, validateSyllabusAnalysis, type AiSyllabusAnalysis } from './syllabus-ai'
 
 type Row = Record<string, string | number | null>
 type ParsedGradingItem = ReturnType<typeof parseSyllabus>['gradingItems'][number]
@@ -110,6 +111,11 @@ export class DatabaseService {
         created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS planner_tasks (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, planned_date TEXT, planned_time TEXT,
+        done INTEGER NOT NULL DEFAULT 0, raw_text TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS event_status_overrides (
         course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
         canonical_title TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -130,6 +136,15 @@ export class DatabaseService {
         event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
         planned_date TEXT NOT NULL, updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS syllabus_ai_analysis (
+        course_id TEXT PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+        source_hash TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS syllabus_summary_translations (
+        course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+        field_key TEXT NOT NULL, source_summary TEXT NOT NULL, translation_zh TEXT NOT NULL,
+        source_hash TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(course_id, field_key)
+      );
     `)
     this.ensureColumn('detected_events', 'source_external_id', 'TEXT')
     this.ensureColumn('syllabus_info', 'source_type', 'TEXT')
@@ -147,6 +162,7 @@ export class DatabaseService {
     // Protect every pre-migration row once; newly parsed rows keep the default marker.
     if (!gradingItemsHadEditMarker) this.db.run('UPDATE grading_items SET user_edited = 1')
     this.db.run('CREATE INDEX IF NOT EXISTS detected_external_idx ON detected_events(source_external_id)')
+    this.cleanupDeletedCourseData()
     for (const event of this.rows('SELECT id, status, updated_at FROM events WHERE user_edited = 1 ORDER BY updated_at')) {
       this.db.run(`INSERT OR REPLACE INTO event_status_overrides_v2
         (event_id, status, updated_at) VALUES (?, ?, ?)`, [event.id, event.status, event.updated_at])
@@ -306,10 +322,32 @@ export class DatabaseService {
   }
 
   getState() {
+    const analyses = new Map(this.rows('SELECT * FROM syllabus_ai_analysis').map((row) => [String(row.course_id), row]))
+    const translations = this.rows('SELECT * FROM syllabus_summary_translations')
     return {
       courses: this.rows('SELECT * FROM courses ORDER BY code').map(mapCourse),
+      plannerTasks: this.rows('SELECT * FROM planner_tasks ORDER BY planned_date, planned_time, created_at').map((r) => ({
+        id: String(r.id), title: String(r.title), date: r.planned_date === null ? null : String(r.planned_date),
+        time: r.planned_time === null ? null : String(r.planned_time), done: Boolean(r.done), rawText: String(r.raw_text),
+        createdAt: String(r.created_at), updatedAt: String(r.updated_at)
+      })),
       events: this.rows('SELECT * FROM events ORDER BY due_at').map(mapEvent),
-      syllabi: this.rows('SELECT * FROM syllabus_info').map(mapSyllabus),
+      syllabi: this.rows('SELECT * FROM syllabus_info').map((row) => {
+        const syllabus = mapSyllabus(row)
+        const analysis = analyses.get(String(row.course_id))
+        let aiAnalysis: AiSyllabusAnalysis | undefined
+        if (analysis?.source_hash === syllabusFingerprint(String(row.raw_text ?? ''))) {
+          try { aiAnalysis = JSON.parse(String(analysis.payload_json)) } catch { /* Ignore invalid cached analysis. */ }
+        }
+        const summaryTranslationsZh:Partial<Record<SyllabusFieldKey,string>> = {}
+        for (const item of translations) {
+          const key = String(item.field_key) as SyllabusFieldKey
+          if (item.course_id === row.course_id && AI_SYLLABUS_FIELDS.includes(key)
+            && item.source_summary === syllabus.fieldResults[key].display
+            && item.source_hash === syllabusFingerprint(String(row.raw_text ?? ''))) summaryTranslationsZh[key] = String(item.translation_zh)
+        }
+        return { ...syllabus, summaryTranslationsZh, ...(aiAnalysis ? { aiAnalysis } : {}) }
+      }),
       gradingItems: this.rows('SELECT * FROM grading_items ORDER BY rowid').map((r) => ({
         id: r.id, courseId: r.course_id, label: r.label, weight: r.weight,
         points: r.points, targetPoints: r.target_points, currentPoints: r.current_points,
@@ -339,10 +377,59 @@ export class DatabaseService {
   }
 
   deleteCourse(id: string) {
+    if (typeof id !== 'string' || !id) throw new Error('课程 ID 无效。')
     this.createSafetySnapshot('before-delete-course')
-    this.db.run('DELETE FROM courses WHERE id = ?', [id])
+    this.db.run('BEGIN TRANSACTION')
+    try {
+      this.removeCourseData(id)
+      this.db.run('DELETE FROM courses WHERE id = ?', [id])
+      this.db.run('COMMIT')
+    } catch (error) { this.db.run('ROLLBACK'); throw error }
     this.persist()
     return this.getState()
+  }
+
+  // sql.js export reopens the connection with foreign_keys disabled. Do not rely
+  // on cascades for course deletion: remove children in the same transaction.
+  private removeCourseData(id: string) {
+    const code = this.rows('SELECT code FROM courses WHERE id = ?', [id])[0]?.code
+      ?? this.rows('SELECT course_code FROM detected_events WHERE course_id = ? AND course_code IS NOT NULL LIMIT 1', [id])[0]?.course_code
+    if (code) this.db.run(`DELETE FROM detected_events WHERE course_id IS NULL
+      AND UPPER(REPLACE(course_code, ' ', '')) = UPPER(REPLACE(?, ' ', ''))`, [String(code)])
+    this.db.run('DELETE FROM event_plans WHERE event_id IN (SELECT id FROM events WHERE course_id = ?)', [id])
+    this.db.run('DELETE FROM event_status_overrides_v2 WHERE event_id IN (SELECT id FROM events WHERE course_id = ?)', [id])
+    for (const table of ['events', 'detected_events', 'course_meetings', 'grading_items', 'syllabus_info',
+      'syllabus_ai_analysis', 'syllabus_summary_translations', 'event_status_overrides']) {
+      this.db.run(`DELETE FROM ${table} WHERE course_id = ?`, [id])
+    }
+    for (const key of ['gradingMode', 'gradingDisplayMode', 'gradingTarget', 'brightspaceCourseInitialized']) {
+      this.db.run('DELETE FROM settings WHERE key = ?', [`${key}:${id}`])
+    }
+    const courseOrder = this.rows("SELECT value FROM settings WHERE key = 'courseOrder'")[0]?.value
+    if (courseOrder) {
+      try {
+        const ids: unknown = JSON.parse(String(courseOrder))
+        if (Array.isArray(ids) && ids.includes(id)) this.db.run("UPDATE settings SET value = ? WHERE key = 'courseOrder'", [JSON.stringify(ids.filter((value) => value !== id))])
+      } catch { /* An unrelated invalid display preference must not block deletion. */ }
+    }
+  }
+
+  private cleanupDeletedCourseData() {
+    const tables = ['events', 'detected_events', 'course_meetings', 'grading_items', 'syllabus_info',
+      'syllabus_ai_analysis', 'syllabus_summary_translations', 'event_status_overrides']
+    const orphanIds = this.rows(tables.map((table) => `SELECT course_id FROM ${table}
+      WHERE course_id IS NOT NULL AND course_id NOT IN (SELECT id FROM courses)`).join(' UNION '))
+    const orphanReferences = this.rows(`SELECT event_id FROM event_plans WHERE event_id NOT IN (SELECT id FROM events)
+      UNION SELECT event_id FROM event_status_overrides_v2 WHERE event_id NOT IN (SELECT id FROM events)`)
+    if (!orphanIds.length && !orphanReferences.length) return
+    this.createSafetySnapshot('before-cleanup-deleted-courses')
+    this.db.run('BEGIN TRANSACTION')
+    try {
+      for (const row of orphanIds) this.removeCourseData(String(row.course_id))
+      this.db.run('DELETE FROM event_plans WHERE event_id NOT IN (SELECT id FROM events)')
+      this.db.run('DELETE FROM event_status_overrides_v2 WHERE event_id NOT IN (SELECT id FROM events)')
+      this.db.run('COMMIT')
+    } catch (error) { this.db.run('ROLLBACK'); throw error }
   }
 
   saveEvent(input: any) {
@@ -411,7 +498,9 @@ export class DatabaseService {
 
   saveSyllabus(input: any) {
     const existing = this.rows('SELECT * FROM syllabus_info WHERE course_id = ?', [input.courseId])[0]
+    const sourceChanged = typeof input.filePath === 'string' && input.filePath !== existing?.file_path
     const fieldResults = normalizeInputFieldResults(input, existing)
+    if (sourceChanged) for (const field of Object.values(fieldResults)) field.sources = []
     this.db.run(`INSERT OR REPLACE INTO syllabus_info
       (course_id, file_path, file_name, attendance_policy, late_policy, office_hours, raw_summary,
        updated_at, source_type, source_external_id, raw_text, user_edited, field_results_json)
@@ -420,8 +509,75 @@ export class DatabaseService {
       fieldResults.attendancePolicy.display, fieldResults.latePolicy.display, fieldResults.officeHours.display,
       fieldResults.rawSummary.display, now(), existing?.source_type ?? input.sourceType ?? null,
       existing?.source_external_id ?? input.sourceExternalId ?? null,
-      existing?.raw_text ?? input.rawText ?? null, JSON.stringify(fieldResults)
+      sourceChanged ? input.rawText ?? null : existing?.raw_text ?? input.rawText ?? null, JSON.stringify(fieldResults)
     ])
+    this.persist()
+    return this.getState()
+  }
+
+  async readSyllabusText(courseId:string) {
+    const row = this.rows('SELECT raw_text, file_path FROM syllabus_info WHERE course_id=?', [courseId])[0]
+    if (String(row?.raw_text ?? '').trim()) return String(row.raw_text)
+    const filePath = String(row?.file_path ?? '')
+    if (!/\.pdf$/i.test(filePath) || !fs.existsSync(filePath)) throw new Error('这门课程尚未导入 syllabus 原文，请先同步或附加 PDF。')
+    if (fs.statSync(filePath).size > 25 * 1024 * 1024) throw new Error('Syllabus PDF 超过 25 MB，请选择较小的文件。')
+    let text:string
+    try { text = (await extractPdfDocument(fs.readFileSync(filePath))).text }
+    catch { throw new Error('无法读取这份 syllabus PDF，请检查文件或重新附加。') }
+    if (!text.trim()) throw new Error('这份 PDF 没有可提取的文字。请附加包含文字的 PDF 或同步课程大纲。')
+    const current = this.rows('SELECT raw_text, file_path FROM syllabus_info WHERE course_id=?', [courseId])[0]
+    if (!current || current.file_path !== filePath) throw new Error('Syllabus 文件已更换，请重新读取。')
+    if (String(current.raw_text ?? '').trim()) return String(current.raw_text)
+    this.db.run('UPDATE syllabus_info SET raw_text=?, updated_at=? WHERE course_id=?', [text, now(), courseId])
+    this.persist()
+    return text
+  }
+
+  saveSyllabusSummaryTranslations(courseId:string, sourceHash:string, value:unknown) {
+    const row = this.rows('SELECT * FROM syllabus_info WHERE course_id=?', [courseId])[0]
+    if (!row) throw new Error('这门课程尚未导入 syllabus。')
+    if (syllabusFingerprint(String(row.raw_text ?? '')) !== sourceHash) throw new Error('Syllabus 原文已更新，请重新读取后翻译。')
+    const syllabus = mapSyllabus(row)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('摘要译文格式无效。')
+    const entries = Object.entries(value)
+    if (!entries.length) throw new Error('没有要保存的摘要译文。')
+    for (const [key, translation] of entries) {
+      if (!AI_SYLLABUS_FIELDS.includes(key as SyllabusFieldKey) || typeof translation !== 'string' || translation.length > 8000) throw new Error('摘要译文格式无效。')
+      if (syllabus.fieldResults[key as SyllabusFieldKey].display.trim() && !translation.trim()) throw new Error('摘要译文不能为空。')
+    }
+    this.db.run('BEGIN TRANSACTION')
+    try {
+      for (const [key, translation] of entries) {
+        const original = syllabus.fieldResults[key as SyllabusFieldKey].display
+        if (!original.trim()) continue
+        this.db.run(`INSERT INTO syllabus_summary_translations (course_id,field_key,source_summary,translation_zh,source_hash,updated_at)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(course_id,field_key) DO UPDATE SET source_summary=excluded.source_summary,
+          translation_zh=excluded.translation_zh,source_hash=excluded.source_hash,updated_at=excluded.updated_at`,
+        [courseId,key,original,String(translation).trim(),sourceHash,now()])
+      }
+      this.db.run('COMMIT')
+    } catch (error) { this.db.run('ROLLBACK'); throw error }
+    this.persist()
+    return this.getState()
+  }
+
+  saveSyllabusAnalysis(courseId: string, sourceHash: string, value: unknown) {
+    const row = this.rows('SELECT raw_text FROM syllabus_info WHERE course_id = ?', [courseId])[0]
+    if (!row) throw new Error('这门课程尚未导入 syllabus。')
+    const original = String(row.raw_text ?? '')
+    if (syllabusFingerprint(original) !== sourceHash) throw new Error('Syllabus 原文已更新，请重新读取后分析。')
+    const analysis = validateSyllabusAnalysis(value, original)
+    if (analysis.documentTranslationZh === undefined) {
+      const previous = this.rows('SELECT payload_json FROM syllabus_ai_analysis WHERE course_id=? AND source_hash=?', [courseId, sourceHash])[0]
+      try {
+        const translation = previous && JSON.parse(String(previous.payload_json)).documentTranslationZh
+        if (typeof translation === 'string') analysis.documentTranslationZh = translation
+      } catch { /* A corrupt cached translation cannot block a new analysis. */ }
+    }
+    this.db.run(`INSERT INTO syllabus_ai_analysis (course_id, source_hash, payload_json, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(course_id) DO UPDATE SET
+      source_hash=excluded.source_hash, payload_json=excluded.payload_json, updated_at=excluded.updated_at`,
+    [courseId, sourceHash, JSON.stringify(analysis), now()])
     this.persist()
     return this.getState()
   }
@@ -479,6 +635,42 @@ export class DatabaseService {
       this.db.run('ROLLBACK')
       throw error
     }
+    this.persist()
+    return this.getState()
+  }
+
+  savePlannerTasks(input: unknown) {
+    if (!Array.isArray(input) || !input.length || input.length > 100) throw new Error('每次请记录 1–100 件事。')
+    const tasks = input.map((value: unknown) => {
+      if (!value || typeof value !== 'object') throw new Error('日程格式无效。')
+      const task = value as Record<string, unknown>
+      if (typeof task.id !== 'string' || !task.id || task.id.length > 100
+        || typeof task.title !== 'string' || !task.title.trim() || task.title.length > 2000
+        || typeof task.done !== 'boolean' || typeof task.rawText !== 'string' || task.rawText.length > 8000) throw new Error('日程格式无效。')
+      if (task.date !== null) {
+        if (typeof task.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(task.date)) throw new Error('日期格式无效。')
+        const parsed = new Date(`${task.date}T00:00:00Z`)
+        if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== task.date) throw new Error('这个日期不存在。')
+      }
+      if (task.time !== null && (typeof task.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(task.time) || task.date === null)) throw new Error('时间格式无效，或尚未选择日期。')
+      return task as { id: string; title: string; date: string | null; time: string | null; done: boolean; rawText: string }
+    })
+    const stamp = now()
+    this.db.run('BEGIN TRANSACTION')
+    try {
+      for (const task of tasks) this.db.run(`INSERT INTO planner_tasks (id,title,planned_date,planned_time,done,raw_text,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,planned_date=excluded.planned_date,
+        planned_time=excluded.planned_time,done=excluded.done,raw_text=excluded.raw_text,updated_at=excluded.updated_at`,
+      [task.id, task.title.trim(), task.date, task.time, Number(task.done), task.rawText, stamp, stamp])
+      this.db.run('COMMIT')
+    } catch (error) { this.db.run('ROLLBACK'); throw error }
+    this.persist()
+    return this.getState()
+  }
+
+  deletePlannerTask(id: unknown) {
+    if (typeof id !== 'string' || !id) throw new Error('日程 ID 无效。')
+    this.db.run('DELETE FROM planner_tasks WHERE id = ?', [id])
     this.persist()
     return this.getState()
   }

@@ -1,7 +1,25 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('dailyRoutine', {
+  getAssistant: () => ipcRenderer.invoke('assistant:get'),
+  connectAssistant: () => ipcRenderer.invoke('assistant:connect'),
+  sendAssistant: (payload: unknown) => ipcRenderer.invoke('assistant:send', payload),
+  cancelAssistant: () => ipcRenderer.invoke('assistant:cancel'),
+  newAssistantConversation: () => ipcRenderer.invoke('assistant:new'),
+  loginAssistant: () => ipcRenderer.invoke('assistant:login'),
+  onAssistantEvent: (callback: (event: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, value: unknown) => callback(value)
+    ipcRenderer.on('assistant:event', listener)
+    return () => { ipcRenderer.removeListener('assistant:event', listener) }
+  },
   getState: () => ipcRenderer.invoke('db:get-state'),
+  savePlannerTasks: (tasks: unknown) => ipcRenderer.invoke('db:save-planner-tasks', tasks),
+  deletePlannerTask: (id: string) => ipcRenderer.invoke('db:delete-planner-task', id),
+  onQuickCapture: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('planner:quick-capture', listener)
+    return () => { ipcRenderer.removeListener('planner:quick-capture', listener) }
+  },
   saveCourse: (course: unknown) => ipcRenderer.invoke('db:save-course', course),
   deleteCourse: (id: string) => ipcRenderer.invoke('db:delete-course', id),
   saveEvent: (event: unknown) => ipcRenderer.invoke('db:save-event', event),
@@ -20,6 +38,7 @@ contextBridge.exposeInMainWorld('dailyRoutine', {
   resetDemo: () => ipcRenderer.invoke('db:reset-demo'),
   chooseSyllabus: () => ipcRenderer.invoke('file:choose-syllabus'),
   openPath: (path: string) => ipcRenderer.invoke('file:open-path', path),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('file:open-external-url', url),
   getDataPath: () => ipcRenderer.invoke('db:get-path'),
   getBrightspaceStatus: (baseUrl: string) => ipcRenderer.invoke('brightspace:status', baseUrl),
   connectBrightspace: (baseUrl: string) => ipcRenderer.invoke('brightspace:connect', baseUrl),
@@ -38,6 +57,11 @@ contextBridge.exposeInMainWorld('dailyRoutine', {
     const change = (_event: Electron.IpcRendererEvent, status: unknown) => onChange(status)
     ipcRenderer.on('gradescope:status-changed', change)
     return () => { ipcRenderer.removeListener('gradescope:status-changed', change) }
+  },
+  onBrightspaceStatus: (onChange: (status: unknown) => void) => {
+    const change = (_event: Electron.IpcRendererEvent, status: unknown) => onChange(status)
+    ipcRenderer.on('brightspace:status-changed', change)
+    return () => { ipcRenderer.removeListener('brightspace:status-changed', change) }
   },
   onBrightspaceSync: (onComplete: (result: unknown) => void, onError: (message: string) => void) => {
     const complete = (_event: Electron.IpcRendererEvent, result: unknown) => onComplete(result)

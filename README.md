@@ -1,6 +1,19 @@
 # Daily Routine
 
-Daily Routine is a local-first desktop academic dashboard for courses, deadlines, exams, syllabus knowledge, personal notes, and imported notifications. Version 0.1 is designed for hands-on product testing: it is intentionally compact, editable, and easy to extend.
+Daily Routine is a local-first personal agenda with course deadlines, syllabi, and academic imports available alongside your daily plans.
+
+## Quick personal agenda
+
+The app opens to **我的日程 / My agenda**, with no course setup required. Type or use Typeless in the capture field, then press Enter to save (Shift+Enter for a new line, one item per line). Parsing happens locally and the preview shows the exact date before saving.
+
+- `周三洗衣服` → Wednesday **of the current Monday–Sunday week**, including when that Wednesday has passed; a past-date label makes this explicit.
+- `明天下午三点半见 Alex` → tomorrow, 15:30. Without a time, a plan has only a date.
+- `下周一交材料`, `11月20日看展`, `2027-01-02 回家` → explicit calendar dates.
+- `整理书桌` → Unscheduled. Dates and times can be added or cleared later.
+
+Personal plans use the computer's local calendar and appear in both the agenda and month calendar. They are stored independently of courses and academic deadlines; syncing or deleting a course does not remove them. Mark plans complete, edit their text/date/time, or delete them from the agenda. The current parser supports the Chinese date expressions above; recurrence and vague dates such as `下个月` require a specific date.
+
+While the app is running, **Ctrl+Shift+Space** (macOS: **⌘+Shift+Space**) opens the app and focuses quick capture, if the shortcut is available. Typeless remains an external dictation input; this app does not record audio itself.
 
 ## Current MVP
 
@@ -28,6 +41,16 @@ Daily Routine is a local-first desktop academic dashboard for courses, deadlines
 - Windows keeps its existing close-to-tray behavior; on macOS, closing the window leaves the app available in the Dock and menu bar and clicking the Dock icon reopens it
 
 Daily Routine never asks for or stores a Brightspace password. Brightspace sign-in happens on the provider's real page; Electron keeps only that dedicated browser session in the local app profile so later syncs can usually renew silently.
+
+## Built-in academic assistant
+
+The bottom-right chat panel connects to a locally installed Codex CLI through its stdio app-server. On Windows it also detects the CLI bundled with the Codex desktop app. Use a recent Codex version supporting experimental dynamic tools. Sign in with **ChatGPT** from the panel if needed; desktop-app sign-in may not provide a CLI login session. This integration uses your Codex subscription allowance and requires internet access; no API key is requested, and API-key authentication is rejected. See the official [app-server](https://learn.chatgpt.com/docs/app-server) and [authentication](https://learn.chatgpt.com/docs/auth) documentation.
+
+You can ask it to plan study days, update task status, add events, edit class meetings, or open a course/calendar. Plans are stored separately from actual deadlines. On a course page, ask it to analyze the syllabus or translate it into Chinese: Chinese summaries and translated evidence appear in the Syllabus cards; a saved full translation adds a language switch to the document viewer. English source text remains intact. Evidence quotations must match the original, and changing the original invalidates its saved AI analysis.
+
+Chat history is saved locally in `assistant-chat.json` alongside the app data. Course data and syllabus text requested during a conversation are sent to Codex for processing. The assistant uses explicit academic tools in an isolated workspace with environment access disabled; it does not edit the app's source. External MCP/app tools and shell access are disabled for this conversation without changing global Codex settings.
+
+Example requests: “把 HW1 标记为进行中”, “把这份作业安排到周日，保持截止日期”, or “分析这门课的 syllabus，保存中文总结和英文片段的译文”.
 
 ## Stack
 

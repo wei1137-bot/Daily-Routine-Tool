@@ -4,7 +4,8 @@ import type { SyllabusEvidenceSource, SyllabusFieldResult } from '../domain/type
 import { Modal } from './Modal'
 
 export function SyllabusFieldCard({ label, placeholder, result, sourceUnavailable, parsedAnswer, manuallyCorrected,
-  holdOriginal, cancelLabel, pageLabel, onSave }: {
+  holdOriginal, cancelLabel, pageLabel, onSave, summaryTranslation }: {
+  summaryTranslation?: string
   label: string; placeholder: string; result: SyllabusFieldResult
   sourceUnavailable: string; parsedAnswer: string; manuallyCorrected: string; holdOriginal: string; cancelLabel: string
   pageLabel: (page: number) => string; onSave: (result: SyllabusFieldResult) => void
@@ -48,7 +49,7 @@ export function SyllabusFieldCard({ label, placeholder, result, sourceUnavailabl
     <article className="syllabus-field-card">
     <button type="button" className="syllabus-field-toggle" aria-haspopup="dialog" onClick={() => setOpen(true)}>
       <span className="syllabus-field-heading"><strong>{label}</strong><ChevronRight size={16}/></span>
-      <span className={`syllabus-field-preview ${result.display ? '' : 'empty'}`}>{result.display || placeholder}</span>
+      <span className={`syllabus-field-preview ${summaryTranslation || result.display ? '' : 'empty'}`}>{summaryTranslation || result.display || placeholder}</span>
     </button>
     </article>
     {open && <Modal title={label} onClose={() => { setEditing(undefined); setOpen(false) }} wide className="syllabus-evidence-modal">
@@ -69,7 +70,8 @@ export function SyllabusFieldCard({ label, placeholder, result, sourceUnavailabl
         </section>) : <p className="syllabus-source-unavailable">{sourceUnavailable}</p>}
         <section className="syllabus-answer-block">
           <header>{parsedAnswer}</header>
-          {editing?.kind === 'display' ? editor(draft) : <button type="button" className={`syllabus-answer-text ${result.display ? '' : 'empty'}`} onClick={beginDisplayEdit}>{result.display || placeholder}</button>}
+          {summaryTranslation ? <p className="syllabus-answer-text">{summaryTranslation}</p>
+            : editing?.kind === 'display' ? editor(draft) : <button type="button" className={`syllabus-answer-text ${result.display ? '' : 'empty'}`} onClick={beginDisplayEdit}>{result.display || placeholder}</button>}
         </section>
       </div>
     </Modal>}

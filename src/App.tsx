@@ -3,12 +3,14 @@ import { AlertTriangle, Loader2 } from 'lucide-react'
 import { DateTime } from 'luxon'
 import type { AcademicEvent, AppState, Course, EventStatus, Page, SyllabusInfo, GradingItem } from './domain/types'
 import { Sidebar } from './components/Sidebar'
+import { AssistantPanel } from './components/AssistantPanel'
 import { CourseModal } from './components/CourseModal'
 import { EventModal } from './components/EventModal'
 import { Dashboard } from './pages/Dashboard'
 import { CoursePage } from './pages/CoursePage'
 import { SchedulePage } from './pages/SchedulePage'
 import { CalendarPage } from './pages/CalendarPage'
+import { PlannerPage } from './pages/PlannerPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { mergeDuplicateEvents } from './domain/event/eventUtils'
@@ -20,14 +22,16 @@ const empty: AppState = { courses: [], events: [], syllabi: [], gradingItems: []
 
 export function App() {
   const [state, setState] = useState<AppState>(empty)
-  const [page, setPage] = useState<Page>('dashboard')
+  const [page, setPage] = useState<Page>('planner')
+  const [captureKey, setCaptureKey] = useState(0)
   const [courseId, setCourseId] = useState<string>()
   const [courseModal, setCourseModal] = useState<Course | 'new' | null>(null)
   const [eventModal, setEventModal] = useState<AcademicEvent | 'new' | 'new-exam' | null>(null)
   const [loading, setLoading] = useState(true)
+  const [stateLoaded, setStateLoaded] = useState(false)
   const [error, setError] = useState<string>()
   const mainShellRef = useRef<HTMLDivElement>(null)
-  const language: Language = state.settings.language === 'zh' ? 'zh' : 'en'
+  const language: Language = state.settings.language === 'en' ? 'en' : 'zh'
   const accentColor = /^#[0-9a-f]{6}$/i.test(state.settings.appAccentColor ?? '') ? state.settings.appAccentColor : '#536faf'
   const defaultTimezone = state.settings.defaultTimezone ?? 'America/Indiana/Indianapolis'
   const defaultTerm = currentAcademicTerm(defaultTimezone)
@@ -47,9 +51,16 @@ export function App() {
   }, [page, courseId])
 
   const refreshState = useCallback(async () => {
-    try { setState(await window.dailyRoutine.getState()); setError(undefined) }
+    try { setState(await window.dailyRoutine.getState()); setStateLoaded(true); setError(undefined) }
     catch (e) { setError(String(e)) }
   }, [])
+  useEffect(() => window.dailyRoutine.onAssistantEvent?.((event) => {
+    if (event.type === 'state-changed') void refreshState()
+    if (event.type === 'navigate') { setPage(event.page); setCourseId(event.courseId) }
+  }), [refreshState])
+  useEffect(() => window.dailyRoutine.onQuickCapture?.(() => {
+    setPage('planner'); setCaptureKey((value) => value + 1)
+  }), [])
 
   useEffect(() => {
     let cancelled = false
@@ -58,7 +69,7 @@ export function App() {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const latest = await window.dailyRoutine.getState()
-          if (!cancelled) { setState(latest); setError(undefined) }
+          if (!cancelled) { setState(latest); setStateLoaded(true); setError(undefined) }
           return
         } catch (error) {
           lastError = error
@@ -112,23 +123,18 @@ export function App() {
   const displayEvents = useMemo(() => mergeDuplicateEvents(state.events), [state.events])
 
   if (loading) return <I18nProvider language={language}><div className="app-status"><Loader2 className="spin"/><span>{tr(language,'opening')}</span></div></I18nProvider>
-  if (error && !state.courses.length) return <I18nProvider language="zh"><div className="app-status"><AlertTriangle/><strong>数据加载失败，但数据库没有被清空</strong><span>{error}</span><button className="button primary" onClick={() => { setLoading(true); void refreshState().finally(() => setLoading(false)) }}>重新读取</button></div></I18nProvider>
-  if (!state.courses.length && !error) return <I18nProvider language={language}>
-    <OnboardingPage
-      onConnectBrightspace={connectBrightspaceForOnboarding}
-      onConnectGradescope={connectGradescopeForOnboarding}
-      onAddManually={() => setCourseModal('new')}
-    />
-    {courseModal && (
-      <CourseModal defaultTimezone={defaultTimezone} defaultTerm={defaultTerm} onClose={() => setCourseModal(null)} onSave={(course) => { saveCourse(course); setCourseModal(null) }}/>
-    )}
-  </I18nProvider>
+  if (error && !stateLoaded) return <I18nProvider language="zh"><div className="app-status"><AlertTriangle/><strong>数据加载失败，但数据库没有被清空</strong><span>{error}</span><button className="button primary" onClick={() => { setLoading(true); void refreshState().finally(() => setLoading(false)) }}>重新读取</button></div></I18nProvider>
 
   return <I18nProvider language={language}><div className="app-shell">
     <Sidebar page={page} courses={orderedCourses} activeCourseId={activeCourse?.id} onNavigate={navigate} onAddCourse={() => setCourseModal('new')} onReorderCourses={reorderCourses}/>
+    <AssistantPanel page={page} courseId={activeCourse?.id}/>
     <div className="main-shell" ref={mainShellRef}>
       {error && <div className="error-banner"><AlertTriangle size={16}/><span>{error}</span><button onClick={() => setError(undefined)}>{tr(language,'dismiss')}</button></div>}
-      {page === 'dashboard' && <Dashboard courses={state.courses} events={displayEvents} meetings={state.meetings} timezone={state.settings.defaultTimezone ?? 'America/Indiana/Indianapolis'} hideCompleted={state.settings.hideCompleted === 'true'}
+      {page === 'planner' && <PlannerPage tasks={state.plannerTasks ?? []} captureKey={captureKey}
+        onSave={async (tasks) => { await perform(() => window.dailyRoutine.savePlannerTasks(tasks)) }}
+        onDelete={async (id) => { await perform(() => window.dailyRoutine.deletePlannerTask(id)) }}/>}
+      {page === 'dashboard' && !state.courses.length && <OnboardingPage onConnectBrightspace={connectBrightspaceForOnboarding} onConnectGradescope={connectGradescopeForOnboarding} onAddManually={() => setCourseModal('new')}/>}
+      {page === 'dashboard' && state.courses.length > 0 && <Dashboard courses={state.courses} events={displayEvents} meetings={state.meetings} timezone={state.settings.defaultTimezone ?? 'America/Indiana/Indianapolis'} hideCompleted={state.settings.hideCompleted === 'true'}
         onToggleCompleted={(value) => void perform(() => window.dailyRoutine.saveSetting({ key:'hideCompleted', value }))}
         onOpenEvent={setEventModal} onStatus={statusEvent} onAdd={() => setEventModal('new')} onAddExam={() => setEventModal('new-exam')}/>} 
       {page === 'course' && activeCourse && <CoursePage key={activeCourse.id} course={activeCourse}
@@ -142,7 +148,7 @@ export function App() {
       }
       {page === 'schedule' && <SchedulePage courses={state.courses} meetings={state.meetings}
         onSave={async (meetings, deletedIds) => { await perform(() => window.dailyRoutine.saveSchedule({ meetings, deletedIds })) }}/>} 
-      {page === 'calendar' && <CalendarPage courses={state.courses} events={displayEvents} plans={state.eventPlans} timezone={defaultTimezone} onOpenEvent={setEventModal}
+      {page === 'calendar' && <CalendarPage courses={state.courses} events={displayEvents} plans={state.eventPlans} plannerTasks={state.plannerTasks ?? []} onOpenPlanner={() => navigate('planner')} timezone={defaultTimezone} onOpenEvent={setEventModal}
         onSavePlans={async (plans) => { await perform(() => window.dailyRoutine.saveEventPlans({ plans })) }}/>} 
       {page === 'settings' && <SettingsPage courses={state.courses} settings={state.settings}
         onSaveSetting={async (key,value) => { await perform(() => window.dailyRoutine.saveSetting({key,value})) }}
